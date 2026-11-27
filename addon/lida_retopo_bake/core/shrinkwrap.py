@@ -222,8 +222,9 @@ def apply_controlled_shrinkwrap(
         if pw >= 0.999:
             continue
         rw = rim_w[i]
-        strength = (1.0 - pw) * (1.0 - 0.55 * rw)
-        dist_cap = float(max_distance) * (0.55 if rw >= 0.5 else 1.0)
+        is_front_rim = req_mode == "FRONT_Y" and rw >= 0.5
+        strength = (1.0 - pw) if is_front_rim else (1.0 - pw) * (1.0 - 0.55 * rw)
+        dist_cap = float(max_distance) * (1.0 if is_front_rim else (0.55 if rw >= 0.5 else 1.0))
         v_co = Vector(coords[i].tolist())
         v_nrm = vert_normals[i]
 
@@ -274,9 +275,9 @@ def apply_controlled_shrinkwrap(
 
         delta = np.array(loc[:], dtype=np.float64) - coords[i]
         if req_mode == "FRONT_Y" and rw >= 0.5:
-            # Keep mouth/eye rim X and Z strictly intact, only adapt Y depth
-            delta[0] *= 0.15
-            delta[2] *= 0.15
+            # Lock eye/mouth rim X and Z strictly while adapting full Y depth to eliminate steps
+            delta[0] *= 0.05
+            delta[2] *= 0.05
 
         d_norm = float(np.linalg.norm(delta))
         if d_norm > dist_cap and d_norm > 1e-12:

@@ -614,6 +614,54 @@ class LIDA_OT_import_inspect(Operator):
             return {"CANCELLED"}
 
 
+class LIDA_OT_create_face_guides(Operator):
+    """目・口・鼻・顎の3DガイドEmptyを生成/更新して位置を手動微調整できるようにする"""
+
+    bl_idname = "lida_retopo.create_face_guides"
+    bl_label = "顔ガイド生成/更新"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        from .core import face_template, io_inspect
+
+        props = context.scene.lida_retopo_bake
+        state = _load_scene_state(context.scene)
+        source_objs = _ensure_source_meshes(context.scene)
+        if not source_objs:
+            self.report({"ERROR"}, "先にステップ1で元モデルを読み込んでください")
+            return {"CANCELLED"}
+        try:
+            part_plan = state.get("part_plan") or io_inspect.classify_parts(
+                source_objs, debris_max_verts=props.debris_max_verts
+            )
+            face_names = set(part_plan.get("groups", {}).get("face", []))
+            face_sources = [obj for obj in source_objs if obj.name in face_names] or source_objs
+            landmarks = state.get("landmarks") or face_template.estimate_face_landmarks(face_sources)
+            res = face_template.create_or_update_face_guides(landmarks)
+            state["landmarks"] = landmarks
+            _save_scene_state(context.scene, state)
+            self.report({"INFO"}, f"3D顔ガイドを配置しました ({len(res['guides'])}点)")
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, f"顔ガイド生成に失敗: {exc}")
+            return {"CANCELLED"}
+
+
+class LIDA_OT_clear_face_guides(Operator):
+    """シーン上の3D顔ガイドEmptyを削除"""
+
+    bl_idname = "lida_retopo.clear_face_guides"
+    bl_label = "顔ガイド削除"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        from .core import face_template
+
+        res = face_template.clear_face_guides()
+        self.report({"INFO"}, f"3D顔ガイドを削除しました ({res['removed']}件)")
+        return {"FINISHED"}
+
+
 class LIDA_OT_face_retopo_mouth(Operator):
     """顔クワッドテンプレート＋2段裏袋口トポロジー＋開口テストキーを生成"""
 
@@ -641,6 +689,7 @@ class LIDA_OT_face_retopo_mouth(Operator):
             face_sources = [obj for obj in source_objs if obj.name in face_names] or source_objs
 
             landmarks = state.get("landmarks") or face_template.estimate_face_landmarks(face_sources)
+            landmarks = face_template.apply_face_guides_to_landmarks(landmarks)
             landmarks = _apply_mouth_landmark_adjustments(landmarks, props)
 
             retopo_coll = _get_or_create_collection(core.RETOPO_COLLECTION)
@@ -724,10 +773,14 @@ class LIDA_OT_retopo_shrinkwrap(Operator):
             return {"CANCELLED"}
 
         try:
+            from .core import face_template
+
             part_plan = state.get("part_plan") or io_inspect.classify_parts(
                 source_objs, debris_max_verts=props.debris_max_verts
             )
             landmarks = state.get("landmarks")
+            if landmarks:
+                landmarks = face_template.apply_face_guides_to_landmarks(landmarks)
             retopo_map, char_report = _call_with_supported_kwargs(
                 retopo.retopo_character,
                 source_objs,
@@ -1091,6 +1144,9 @@ class VIEW3D_PT_lida_retopo_bake(Panel):
         row = box2.row(align=True)
         row.prop(props, "mouth_fold_depth")
         row.prop(props, "mouth_cavity_depth")
+        row_g = box2.row(align=True)
+        row_g.operator(LIDA_OT_create_face_guides.bl_idname, icon="EMPTY_AXIS")
+        row_g.operator(LIDA_OT_clear_face_guides.bl_idname, icon="TRASH")
         box2.operator(LIDA_OT_face_retopo_mouth.bl_idname, icon="OUTLINER_OB_MESH")
 
         sub2 = box2.box()
@@ -1164,6 +1220,8 @@ class VIEW3D_PT_lida_retopo_bake(Panel):
 _CLASSES = (
     LidaRetopoBakeSettings,
     LIDA_OT_import_inspect,
+    LIDA_OT_create_face_guides,
+    LIDA_OT_clear_face_guides,
     LIDA_OT_face_retopo_mouth,
     LIDA_OT_retopo_shrinkwrap,
     LIDA_OT_audit_joint_topology,

@@ -25,6 +25,7 @@ from . import __dict__ as _core_dict
 _MAT_EYE_SURFACE = _core_dict.get("MAT_EYE_SURFACE", "Eye_Surface")
 _VG_EYE_BALL_L = _core_dict.get("VG_EYE_BALL_L", "eye_ball_l")
 _VG_EYE_BALL_R = _core_dict.get("VG_EYE_BALL_R", "eye_ball_r")
+_VG_EYE_INNER_WALL = _core_dict.get("VG_EYE_INNER_WALL", "eye_inner_wall")
 _VG_HAND_WRIST = _core_dict.get("VG_HAND_WRIST", "hand_wrist")
 _VG_HAND_PALM = _core_dict.get("VG_HAND_PALM", "hand_palm")
 _VG_FINGER_THUMB = _core_dict.get("VG_FINGER_THUMB", "finger_thumb")
@@ -266,6 +267,24 @@ def _get_face_special_poly_masks(obj: bpy.types.Object) -> tuple[np.ndarray, np.
             interior_mask[poly.index] = True
 
     return interior_mask, tongue_mask, eye_mask
+
+
+def _get_eye_inner_wall_poly_mask(obj: bpy.types.Object) -> np.ndarray:
+    """Return boolean polygon mask for eyelid inner thickness wall faces."""
+    mesh = obj.data
+    n_polys = len(mesh.polygons)
+    mask = np.zeros(n_polys, dtype=bool)
+    vg = obj.vertex_groups.get(_VG_EYE_INNER_WALL)
+    if vg is None or n_polys == 0:
+        return mask
+    idx = vg.index
+    w_verts = {v.index for v in mesh.vertices if any(g.group == idx and g.weight > 0.5 for g in v.groups)}
+    if not w_verts:
+        return mask
+    for poly in mesh.polygons:
+        if sum(1 for vi in poly.vertices if vi in w_verts) >= 2:
+            mask[poly.index] = True
+    return mask
 
 
 def _get_hand_region_poly_masks(
@@ -954,9 +973,11 @@ def bake_group_maps(
 
                     is_face = _is_face_low_object(low_obj)
                     isolated_regions: list[tuple[str, np.ndarray, float | None, float | None]] = []
+                    eye_inner_wall_polys = None
                     if is_face:
                         interior_polys, tongue_polys, eye_polys = _get_face_special_poly_masks(low_obj)
-                        skin_polys = ~(interior_polys | tongue_polys | eye_polys)
+                        eye_inner_wall_polys = _get_eye_inner_wall_poly_mask(low_obj)
+                        skin_polys = ~(interior_polys | tongue_polys | eye_polys | eye_inner_wall_polys)
                     else:
                         interior_polys = tongue_polys = eye_polys = None
                         hand_all_polys, hand_sub_regions = _get_hand_region_poly_masks(low_obj)
@@ -1009,6 +1030,27 @@ def bake_group_maps(
                         atlas_buf[write_mask, :3] = baked_rgba[write_mask, :3]
                         atlas_buf[write_mask, 3] = 1.0
                         atlas_occupied |= write_mask
+
+                    # Protect eyelid inner wall UV islands from baking blue pupil/sclera colors
+                    if is_face and eye_inner_wall_polys is not None and np.any(eye_inner_wall_polys):
+                        ew_mask = _rasterize_uv_mask(low_obj.data, UV_LAYER_NAME, res, poly_filter=eye_inner_wall_polys)
+                        part_uv_union |= ew_mask
+                        ew_write = ew_mask & (~atlas_occupied)
+                        if map_type == "BASE_COLOR":
+                            if np.any(atlas_occupied):
+                                med_skin = np.median(atlas_buf[atlas_occupied, :3], axis=0)
+                                wall_col = np.clip(med_skin * 0.62, 0.08, 0.85)
+                            else:
+                                wall_col = np.array([0.48, 0.36, 0.34], dtype=np.float32)
+                            atlas_buf[ew_write, 0] = float(wall_col[0])
+                            atlas_buf[ew_write, 1] = float(wall_col[1])
+                            atlas_buf[ew_write, 2] = float(wall_col[2])
+                            atlas_buf[ew_write, 3] = 1.0
+                        elif map_type == "NORMAL":
+                            atlas_buf[ew_write] = (0.5, 0.5, 1.0, 1.0)
+                        elif map_type == "AO":
+                            atlas_buf[ew_write] = (0.65, 0.65, 0.65, 1.0)
+                        atlas_occupied |= ew_write
 
                     # Isolated spatial/finger/neck bakes with bbox-filtered paired highs & localized infill
                     for reg_name, reg_polys, reg_cage_cap, reg_ray_cap in isolated_regions:

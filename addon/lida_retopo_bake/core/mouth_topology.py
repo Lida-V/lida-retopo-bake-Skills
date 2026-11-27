@@ -791,6 +791,7 @@ def create_eye_test_shapekeys(
             ex_c = float(0.5 * (e_pts[:, 0].min() + e_pts[:, 0].max()))
             ez_min = float(e_pts[:, 2].min())
             ez_max = float(e_pts[:, 2].max())
+            brow_anchor_z = ez_max + 0.42 * eye_rz
             # Lower lid rises only slightly (10%) and upper lid sweeps completely down over it
             # to eliminate any white sclera / iris sliver at the bottom of the closed eye.
             lo_pts = basis_coords[sorted(lo_s)]
@@ -826,7 +827,10 @@ def create_eye_test_shapekeys(
                 fixed_idx_list.append(loc_i)
                 fixed_disp_list.append([0.0, dy, dz])
 
-        # Fix non-active regions (opposite eye, mouth, jaw, nose bridge, outer perimeter) at 0.0
+        active_ez_max = max(float(basis_coords[sorted(eye_rim_l if s == "L" else eye_rim_r), 2].max()) for s in active_sides)
+        brow_anchor_z = active_ez_max + 0.42 * eye_rz
+
+        # Fix non-active regions (brows/forehead, opposite eye, mouth, jaw, nose bridge, outer perimeter) at 0.0
         for loc_i, g_i in enumerate(outer_indices):
             if g_i in active_rim_all:
                 continue
@@ -842,6 +846,7 @@ def create_eye_test_shapekeys(
                 or g_i in eye_rim_r
                 or loc_i in outer_perimeter
                 or z_i <= nose_z
+                or z_i >= brow_anchor_z
                 or abs(x_i - cx) <= 0.010
                 or in_inactive_eye
             ):

@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 
@@ -342,6 +344,496 @@ def compute_uv_metrics(
     }
 
 
+def _smooth_1d_median_mean(arr: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
+    """Fill invalid entries via nearest valid, apply length-5 median then length-5 box mean."""
+    n = len(arr)
+    out = np.asarray(arr, dtype=np.float64).copy()
+    idx = np.flatnonzero(valid_mask)
+    if idx.size == 0:
+        return out
+    out = np.interp(np.arange(n, dtype=np.float64), idx.astype(np.float64), out[idx])
+    pad_m = np.pad(out, 2, mode="edge")
+    med = np.median(np.stack([pad_m[k : k + n] for k in range(5)], axis=0), axis=0)
+    pad_a = np.pad(med, 2, mode="edge")
+    return np.mean(np.stack([pad_a[k : k + n] for k in range(5)], axis=0), axis=0)
+
+
+def _extract_4cc_blobs(mask: np.ndarray, min_area: int = 6) -> list[dict]:
+    """Extract 4-connected foreground components with bounding boxes and centroids."""
+    h, w = mask.shape
+    visited = np.zeros((h, w), dtype=bool)
+    blobs: list[dict] = []
+    ys_all, xs_all = np.where(mask)
+    for sy, sx in zip(ys_all.tolist(), xs_all.tolist()):
+        if visited[sy, sx]:
+            continue
+        stack = [(sy, sx)]
+        visited[sy, sx] = True
+        pixels: list[tuple[int, int]] = []
+        while stack:
+            cy, cx = stack.pop()
+            pixels.append((cy, cx))
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                ny, nx = cy + dy, cx + dx
+                if 0 <= ny < h and 0 <= nx < w and mask[ny, nx] and not visited[ny, nx]:
+                    visited[ny, nx] = True
+                    stack.append((ny, nx))
+        if len(pixels) < min_area:
+            continue
+        arr = np.asarray(pixels, dtype=np.int32)
+        iy0, ix0 = int(arr[:, 0].min()), int(arr[:, 1].min())
+        iy1, ix1 = int(arr[:, 0].max()), int(arr[:, 1].max())
+        blobs.append(
+            {
+                "pixels": arr,
+                "area": int(len(pixels)),
+                "iy0": iy0,
+                "iy1": iy1,
+                "ix0": ix0,
+                "ix1": ix1,
+                "cy": float(arr[:, 0].mean()),
+                "cx": float(arr[:, 1].mean()),
+            }
+        )
+    return blobs
+
+
+def detect_face_landmarks_from_raster(
+    rgb: np.ndarray,
+    depth: np.ndarray,
+    valid: np.ndarray,
+    xs: np.ndarray,
+    zs: np.ndarray,
+) -> dict:
+    """Detect anime face landmarks (silhouette, eyes with tilt/curves, mouth) from front raster.
+
+    All coordinates follow world X-right, Y-depth (-Y is front/closest), Z-up conventions.
+    Pure NumPy (zero bpy/cv2/scipy dependency).
+    """
+    rgb_arr = np.asarray(rgb, dtype=np.float64)
+    depth_arr = np.asarray(depth, dtype=np.float64)
+    valid_arr = np.asarray(valid, dtype=bool)
+    xs_arr = np.asarray(xs, dtype=np.float64)
+    zs_arr = np.asarray(zs, dtype=np.float64)
+    h, w = valid_arr.shape
+
+    if not np.any(valid_arr):
+        raise ValueError("detect_face_landmarks_from_raster requires non-empty valid mask.")
+
+    val_ys, val_xs = np.where(valid_arr)
+    dx = float(abs(xs_arr[1] - xs_arr[0])) if w > 1 else 1e-3
+    dz = float(abs(zs_arr[1] - zs_arr[0])) if h > 1 else 1e-3
+    z_min_v, z_max_v = float(zs_arr[val_ys.min()]), float(zs_arr[val_ys.max()])
+    x_min_v, x_max_v = float(xs_arr[val_xs.min()]), float(xs_arr[val_xs.max()])
+
+    # 1. Front-depth filter excluding ears / back-of-head overhangs
+    d_vals = depth_arr[valid_arr]
+    d_vals = d_vals[np.isfinite(d_vals)]
+    if d_vals.size > 0:
+        d_p05, d_p95 = np.percentile(d_vals, [5.0, 95.0])
+        depth_span = max(float(d_p95 - d_p05), 1e-4)
+        front_cut = float(d_p05 + 0.78 * depth_span)
+        front_mask = valid_arr & np.isfinite(depth_arr) & (depth_arr <= front_cut)
+        if int(np.sum(front_mask)) < max(30, int(0.30 * np.sum(valid_arr))):
+            front_mask = valid_arr.copy()
+    else:
+        d_p05, d_p95, depth_span = 0.0, 0.05, 0.05
+        front_mask = valid_arr.copy()
+
+    # Row-wise front silhouette excluding ear protrusions
+    raw_xl = np.zeros(h, dtype=np.float64)
+    raw_xr = np.zeros(h, dtype=np.float64)
+    row_ok = np.zeros(h, dtype=bool)
+    for iz in range(h):
+        cols = np.flatnonzero(front_mask[iz])
+        if cols.size >= 4:
+            raw_xl[iz] = float(xs_arr[cols[0]])
+            raw_xr[iz] = float(xs_arr[cols[-1]])
+            row_ok[iz] = True
+
+    smooth_xl = _smooth_1d_median_mean(raw_xl, row_ok)
+    smooth_xr = _smooth_1d_median_mean(raw_xr, row_ok)
+    row_w = np.maximum(0.0, smooth_xr - smooth_xl)
+
+    ok_rows = np.flatnonzero(row_ok)
+    iz_bot = int(ok_rows[0]) if ok_rows.size > 0 else int(val_ys.min())
+    iz_top = int(ok_rows[-1]) if ok_rows.size > 0 else int(val_ys.max())
+    raw_h = max(float(zs_arr[iz_top] - zs_arr[iz_bot]), 1e-4)
+
+    # Chin: bottom-most front row whose width is still >= 22% of mid-face max width (avoids thin neck)
+    mid_lo = min(h - 1, max(0, iz_bot + int(0.25 * max(iz_top - iz_bot, 1))))
+    mid_hi = min(h, max(mid_lo + 1, iz_bot + int(0.75 * max(iz_top - iz_bot, 1))))
+    mid_w_max = float(np.max(row_w[mid_lo:mid_hi])) if mid_hi > mid_lo else float(np.max(row_w))
+    chin_candidates = np.flatnonzero(row_ok & (row_w >= 0.22 * max(mid_w_max, 1e-4)))
+    iz_chin = int(chin_candidates[0]) if chin_candidates.size > 0 else iz_bot
+    # Step slightly up from hairline bottom edge so chin sits solidly on front skin
+    chin_z = float(zs_arr[min(iz_top, iz_chin + max(1, int(round(0.03 * max(iz_top - iz_chin, 1)))))])
+    forehead_z = float(zs_arr[iz_top])
+    head_h = max(forehead_z - chin_z, 0.5 * raw_h, 1e-4)
+
+    # Robust face center X & half-width from mid-face smoothed silhouette
+    mid_rows = np.flatnonzero(row_ok & (zs_arr >= chin_z + 0.20 * head_h) & (zs_arr <= forehead_z - 0.20 * head_h))
+    if mid_rows.size > 0:
+        x_center = float(np.median(0.5 * (smooth_xl[mid_rows] + smooth_xr[mid_rows])))
+        mid_half_w = float(0.5 * np.median(row_w[mid_rows]))
+    else:
+        x_center = float(0.5 * (x_min_v + x_max_v))
+        mid_half_w = float(0.5 * max(x_max_v - x_min_v, 1e-4))
+    mid_half_w = max(mid_half_w, 1e-4)
+
+    # 17-point smoothed silhouette profile for template outer contour fitting
+    profile_zs = np.linspace(float(zs_arr[iz_bot]), forehead_z, 17)
+    sil_prof: list[list[float]] = []
+    for pz in profile_zs:
+        xl_i = float(np.interp(pz, zs_arr, smooth_xl))
+        xr_i = float(np.interp(pz, zs_arr, smooth_xr))
+        if xr_i <= xl_i + 1e-5:
+            xl_i, xr_i = x_center - 0.5 * mid_half_w, x_center + 0.5 * mid_half_w
+        sil_prof.append([round(float(pz), 6), round(xl_i, 6), round(xr_i, 6)])
+
+    # 2. Nose tip: most prominent -Y in central mid-face
+    nose_band = (
+        front_mask
+        & np.isfinite(depth_arr)
+        & (np.abs(xs_arr[None, :] - x_center) <= 0.28 * mid_half_w)
+        & (zs_arr[:, None] >= chin_z + 0.16 * head_h)
+        & (zs_arr[:, None] <= forehead_z - 0.25 * head_h)
+    )
+    if np.any(nose_band):
+        nys, nxs = np.where(nose_band)
+        best_n = int(np.argmin(depth_arr[nys, nxs]))
+        nose_z = float(zs_arr[nys[best_n]])
+        nose_y = float(depth_arr[nys[best_n], nxs[best_n]])
+    else:
+        nose_z = float(chin_z + 0.34 * head_h)
+        nose_y = float(d_p05)
+
+    def _front_y_box(xt: float, zt: float, rx_b: float, rz_b: float, fallback: float) -> float:
+        m = (
+            front_mask
+            & np.isfinite(depth_arr)
+            & (np.abs(xs_arr[None, :] - xt) <= rx_b)
+            & (np.abs(zs_arr[:, None] - zt) <= rz_b)
+        )
+        return float(np.percentile(depth_arr[m], 15.0)) if np.any(m) else float(fallback)
+
+    chin_y = _front_y_box(x_center, chin_z + 0.03 * head_h, 0.20 * mid_half_w, 0.06 * head_h, nose_y + 0.18 * depth_span)
+    forehead_y = _front_y_box(x_center, forehead_z - 0.10 * head_h, 0.35 * mid_half_w, 0.08 * head_h, nose_y + 0.10 * depth_span)
+
+    # Geometric baseline defaults
+    mouth_z = float(chin_z + 0.48 * max(nose_z - chin_z, 0.15 * head_h))
+    mouth_half_width = float(0.24 * mid_half_w)
+    mouth_corner_dz = 0.0
+    eye_z_geom = float(nose_z + 0.22 * max(forehead_z - nose_z, 0.3 * head_h))
+    eye_lx = float(x_center - 0.44 * mid_half_w)
+    eye_rx_pos = float(x_center + 0.44 * mid_half_w)
+    eye_lz = eye_z_geom
+    eye_rz_pos = eye_z_geom
+    eye_rx = float(0.24 * mid_half_w)
+    eye_rz = float(0.115 * head_h)
+    eye_tilt = 0.0
+    default_curve_pts = [-0.88 + 0.22 * i for i in range(9)]
+    eye_upper_curve = [round(math.sqrt(max(0.0, 1.0 - s * s)), 4) for s in default_curve_pts]
+    eye_lower_curve = [round(-math.sqrt(max(0.0, 1.0 - s * s)), 4) for s in default_curve_pts]
+    landmark_source = "raster_geometry"
+
+    # 3. Adaptive skin-color model & saliency eye/mouth refinement
+    inner_margin_x = 0.03 * mid_half_w
+    inner_front = (
+        front_mask
+        & (xs_arr[None, :] >= smooth_xl[:, None] + inner_margin_x)
+        & (xs_arr[None, :] <= smooth_xr[:, None] - inner_margin_x)
+    )
+    safety_band = (
+        inner_front
+        & (zs_arr[:, None] >= chin_z + 0.16 * head_h)
+        & (zs_arr[:, None] <= forehead_z - 0.20 * head_h)
+    )
+    if int(np.sum(safety_band)) >= 40:
+        skin_samples = rgb_arr[safety_band]
+        skin_rgb = np.median(skin_samples, axis=0)
+        skin_lum = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
+        lum = 0.299 * rgb_arr[:, :, 0] + 0.587 * rgb_arr[:, :, 1] + 0.114 * rgb_arr[:, :, 2]
+        color_dist = np.linalg.norm(rgb_arr - skin_rgb[None, None, :], axis=2)
+        sat = np.max(rgb_arr, axis=2) - np.min(rgb_arr, axis=2)
+        skin_sat = float(np.median(sat[safety_band]))
+        mad_col = max(0.055, float(np.median(color_dist[safety_band])))
+        dark_drop = skin_lum - lum
+
+        # Wide vertical eye search zone covering low chibi eyes to tall adult faces
+        eye_search = (
+            inner_front
+            & (zs_arr[:, None] >= chin_z + 0.24 * head_h)
+            & (zs_arr[:, None] <= forehead_z - 0.14 * head_h)
+            & (np.abs(xs_arr[None, :] - x_center) >= 0.06 * mid_half_w)
+            & (np.abs(xs_arr[None, :] - x_center) <= 0.88 * mid_half_w)
+        )
+        saliency = (
+            eye_search
+            & (
+                (color_dist > max(0.14, 2.35 * mad_col))
+                | (dark_drop > 0.13)
+                | ((sat - skin_sat) > 0.14)
+            )
+        )
+
+        # Bridge 1px gaps horizontally so upper/lower eye parts unite cleanly
+        sal_bridge = saliency.copy()
+        if w > 2:
+            sal_bridge[:, 1:-1] |= saliency[:, :-2] & saliency[:, 2:]
+
+        left_blobs = [
+            b
+            for b in _extract_4cc_blobs(sal_bridge & (xs_arr[None, :] < x_center - 0.04 * mid_half_w), min_area=5)
+            if (b["ix1"] - b["ix0"] + 1) * dx <= 0.82 * mid_half_w
+            and (b["iy1"] - b["iy0"] + 1) * dz <= 0.44 * head_h
+        ]
+        right_blobs = [
+            b
+            for b in _extract_4cc_blobs(sal_bridge & (xs_arr[None, :] > x_center + 0.04 * mid_half_w), min_area=5)
+            if (b["ix1"] - b["ix0"] + 1) * dx <= 0.82 * mid_half_w
+            and (b["iy1"] - b["iy0"] + 1) * dz <= 0.44 * head_h
+        ]
+
+        # Score candidate pairs (left, right), separating brows from true eyes
+        def _blob_stats(b: dict) -> dict:
+            cx_b = float(xs_arr[int(round(b["cx"]))]) if w > 1 else x_center
+            cz_b = float(zs_arr[int(round(b["cy"]))]) if h > 1 else eye_z_geom
+            # Weighted centroid using actual world coords of pixels
+            py, px = b["pixels"][:, 0], b["pixels"][:, 1]
+            cx_w = float(xs_arr[px].mean())
+            cz_w = float(zs_arr[py].mean())
+            bw = max((b["ix1"] - b["ix0"] + 1) * dx, dx)
+            bh = max((b["iy1"] - b["iy0"] + 1) * dz, dz)
+            # Internal contrast within padded bbox captures sclera + iris + lash variation
+            y0p, y1p = max(0, b["iy0"] - 2), min(h, b["iy1"] + 3)
+            x0p, x1p = max(0, b["ix0"] - 2), min(w, b["ix1"] + 3)
+            patch_lum = lum[y0p:y1p, x0p:x1p]
+            patch_col = color_dist[y0p:y1p, x0p:x1p]
+            lum_std = float(np.std(patch_lum)) if patch_lum.size > 0 else 0.0
+            col_peak = float(np.percentile(patch_col, 92.0)) if patch_col.size > 0 else 0.0
+            return {
+                **b,
+                "cx_w": cx_w,
+                "cz_w": cz_w,
+                "bw": bw,
+                "bh": bh,
+                "lum_std": lum_std,
+                "col_peak": col_peak,
+            }
+
+        lb_stats = [_blob_stats(b) for b in left_blobs]
+        rb_stats = [_blob_stats(b) for b in right_blobs]
+
+        raw_pairs: list[dict] = []
+        for bl in lb_stats:
+            for br in rb_stats:
+                z_diff = abs(bl["cz_w"] - br["cz_w"])
+                if z_diff > 0.08 * head_h:
+                    continue
+                x_asym = abs((bl["cx_w"] - x_center) + (br["cx_w"] - x_center))
+                if x_asym > 0.24 * mid_half_w:
+                    continue
+                dist_l = x_center - bl["cx_w"]
+                dist_r = br["cx_w"] - x_center
+                if min(dist_l, dist_r) < 0.14 * mid_half_w or max(dist_l, dist_r) > 0.88 * mid_half_w:
+                    continue
+                w_sim = min(bl["bw"], br["bw"]) / max(bl["bw"], br["bw"], 1e-5)
+                h_avg = 0.5 * (bl["bh"] + br["bh"])
+                w_avg = 0.5 * (bl["bw"] + br["bw"])
+                # Rich eye vs thin eyebrow score
+                thick_factor = min(1.0, h_avg / max(0.042 * head_h, 1e-4))
+                if h_avg < 0.032 * head_h:
+                    thick_factor *= 0.25
+                sym_score = math.exp(-((z_diff / (0.04 * head_h)) ** 2)) * math.exp(-((x_asym / (0.08 * mid_half_w)) ** 2))
+                richness = 0.5 * (bl["lum_std"] + br["lum_std"]) + 0.35 * min(bl["col_peak"], br["col_peak"])
+                area_score = math.sqrt(min(bl["area"], br["area"]) + 1.0)
+                score = sym_score * (0.35 + 0.65 * w_sim) * (0.25 + 0.75 * thick_factor) * (0.2 + 2.5 * richness) * area_score
+                raw_pairs.append(
+                    {
+                        "bl": bl,
+                        "br": br,
+                        "z_avg": 0.5 * (bl["cz_w"] + br["cz_w"]),
+                        "h_avg": h_avg,
+                        "w_avg": w_avg,
+                        "score": score,
+                    }
+                )
+
+        # Penalize brow pairs that sit directly above a thicker/richer eye pair
+        for i, p_hi in enumerate(raw_pairs):
+            for j, p_lo in enumerate(raw_pairs):
+                if i == j:
+                    continue
+                dz_pair = p_hi["z_avg"] - p_lo["z_avg"]
+                if 0.02 * head_h <= dz_pair <= 0.22 * head_h:
+                    if p_lo["h_avg"] >= 1.05 * p_hi["h_avg"] or p_lo["score"] >= 0.55 * p_hi["score"]:
+                        p_hi["score"] *= 0.08
+
+        best_pair = max(raw_pairs, key=lambda p: p["score"]) if raw_pairs else None
+        if best_pair is not None:
+            bl = best_pair["bl"]
+            br = best_pair["br"]
+            landmark_source = "raster_symmetry"
+
+            # Grow adjacent sclera (bright, low-saturation pixels) around each eye blob
+            def _refine_eye_contour(b: dict, flip_s: bool) -> tuple[float, float, float, float, float, list[float], list[float]]:
+                pad_px = max(3, int(round(0.035 * mid_half_w / max(dx, 1e-6))))
+                pad_pz = max(2, int(round(0.025 * head_h / max(dz, 1e-6))))
+                y0e, y1e = max(0, b["iy0"] - pad_pz), min(h, b["iy1"] + pad_pz + 1)
+                x0e, x1e = max(0, b["ix0"] - pad_px), min(w, b["ix1"] + pad_px + 1)
+                # Keep inside silhouette
+                blob_mask = np.zeros((h, w), dtype=bool)
+                blob_mask[b["pixels"][:, 0], b["pixels"][:, 1]] = True
+                sclera_cand = (
+                    inner_front
+                    & (lum > min(0.95, skin_lum + 0.025))
+                    & (sat < max(0.14, skin_sat + 0.05))
+                )
+                roi_mask = np.zeros((h, w), dtype=bool)
+                roi_mask[y0e:y1e, x0e:x1e] = True
+                # Only allow sclera within tight neighborhood of core eye pixels
+                grown = blob_mask.copy()
+                for _ in range(3):
+                    dil = grown.copy()
+                    dil[1:, :] |= grown[:-1, :]
+                    dil[:-1, :] |= grown[1:, :]
+                    dil[:, 1:] |= grown[:, :-1]
+                    dil[:, :-1] |= grown[:, 1:]
+                    grown |= dil & roi_mask & (saliency | sclera_cand)
+
+                eys, exs = np.where(grown & roi_mask)
+                if eys.size < 4:
+                    eys, exs = b["pixels"][:, 0], b["pixels"][:, 1]
+                x_vals = xs_arr[exs]
+                z_vals = zs_arr[eys]
+                ex0, ex1 = np.percentile(x_vals, [3.0, 97.0])
+                ez0, ez1 = np.percentile(z_vals, [3.0, 97.0])
+                ecx = float(0.5 * (ex0 + ex1))
+                ecz = float(0.5 * (ez0 + ez1))
+                erx = float(max(0.14 * mid_half_w, min(0.38 * mid_half_w, 0.5 * (ex1 - ex0) * 1.04)))
+                erz = float(max(0.055 * head_h, min(0.18 * head_h, 0.5 * (ez1 - ez0) * 1.08)))
+
+                # Sample 9 horizontal bins s in [-0.88, 0.88] (positive s = outer corner if normalized)
+                s_bins = np.linspace(-0.88, 0.88, 9)
+                half_bin = 0.16
+                up_c: list[float] = []
+                lo_c: list[float] = []
+                s_norm_raw = (x_vals - ecx) / max(erx, 1e-4)
+                s_norm = (-s_norm_raw) if flip_s else s_norm_raw
+                for sb in s_bins:
+                    bm = np.abs(s_norm - sb) <= half_bin
+                    ell = math.sqrt(max(0.0, 1.0 - sb * sb))
+                    if np.any(bm):
+                        zt = float(np.percentile(z_vals[bm], 94.0))
+                        zb = float(np.percentile(z_vals[bm], 6.0))
+                        up_v = max(0.05, min(1.35, (zt - ecz) / max(erz, 1e-4)))
+                        lo_v = min(-0.05, max(-1.35, (zb - ecz) / max(erz, 1e-4)))
+                    else:
+                        up_v = max(0.05, ell)
+                        lo_v = min(-0.05, -ell)
+                    up_c.append(up_v)
+                    lo_c.append(lo_v)
+
+                # Tilt angle from outer vs inner mid-Z (damped on tall round eyes where x-midpoint inverts)
+                z_inner = 0.5 * (up_c[1] + lo_c[1]) * erz
+                z_outer = 0.5 * (up_c[-2] + lo_c[-2]) * erz
+                tilt = math.atan2(z_outer - z_inner, max(1.3 * erx, 1e-4))
+                aspect_damp = max(0.0, min(1.0, (erx / max(erz, 1e-5) - 0.85) / 0.25))
+                tilt = float(max(-0.35, min(0.35, tilt * aspect_damp)))
+                return ecx, ecz, erx, erz, tilt, up_c, lo_c
+
+            # Left eye (-X) outer corner is at -X -> flip_s=True; Right eye (+X) outer corner is at +X -> flip_s=False
+            elx, elz, el_rx, el_rz, el_tilt, el_up, el_lo = _refine_eye_contour(bl, flip_s=True)
+            erx_c, erz_c, er_rx, er_rz, er_tilt, er_up, er_lo = _refine_eye_contour(br, flip_s=False)
+
+            # Blend slight asymmetry cleanly while preserving individual center X/Z
+            eye_lx = elx
+            eye_rx_pos = erx_c
+            eye_lz = float(0.85 * elz + 0.15 * erz_c)
+            eye_rz_pos = float(0.85 * erz_c + 0.15 * elz)
+            eye_rx = float(0.5 * (el_rx + er_rx))
+            eye_rz = float(0.5 * (el_rz + er_rz))
+            eye_tilt = float(0.5 * (el_tilt + er_tilt))
+            eye_upper_curve = [round(0.5 * (a + b), 4) for a, b in zip(el_up, er_up)]
+            eye_lower_curve = [round(0.5 * (a + b), 4) for a, b in zip(el_lo, er_lo)]
+
+        # 4. Vertical-gradient + lip-color mouth line detection
+        m_z_lo = chin_z + 0.16 * max(nose_z - chin_z, 0.12 * head_h)
+        m_z_hi = nose_z - 0.08 * max(nose_z - chin_z, 0.12 * head_h)
+        vgrad = np.zeros((h, w), dtype=np.float64)
+        if h > 2:
+            vgrad[1:-1, :] = np.linalg.norm(rgb_arr[2:, :, :] - rgb_arr[:-2, :, :], axis=2)
+
+        mouth_band = (
+            inner_front
+            & (zs_arr[:, None] >= m_z_lo)
+            & (zs_arr[:, None] <= m_z_hi)
+            & (np.abs(xs_arr[None, :] - x_center) <= 0.36 * mid_half_w)
+        )
+        if np.any(mouth_band):
+            lip_red = np.maximum(0.0, (rgb_arr[:, :, 0] - rgb_arr[:, :, 1]) - float(skin_rgb[0] - skin_rgb[1]))
+            dark_lip = np.maximum(0.0, skin_lum - lum)
+            m_score = (1.15 * dark_lip + 0.85 * color_dist + 0.75 * vgrad + 0.90 * lip_red) * mouth_band
+            row_scores = np.sum(m_score, axis=1)
+            m_rows = np.flatnonzero(row_scores > 0)
+            if m_rows.size > 0:
+                iz_best = int(m_rows[int(np.argmax(row_scores[m_rows]))])
+                peak_val = float(row_scores[iz_best])
+                near_rows = m_rows[row_scores[m_rows] >= 0.38 * peak_val]
+                mouth_z = float(np.average(zs_arr[near_rows], weights=row_scores[near_rows]))
+                # Width from pixels exceeding threshold near mouth_z
+                m_pix_mask = mouth_band & (np.abs(zs_arr[:, None] - mouth_z) <= 0.045 * head_h) & (m_score > max(0.05, 0.25 * float(np.max(m_score))))
+                if int(np.sum(m_pix_mask)) >= 3:
+                    mys, mxs = np.where(m_pix_mask)
+                    mx0, mx1 = np.percentile(xs_arr[mxs], [5.0, 95.0])
+                    est_hw = 0.5 * (mx1 - mx0)
+                    if est_hw >= 0.08 * mid_half_w:
+                        mouth_half_width = float(max(0.14 * mid_half_w, min(0.36 * mid_half_w, est_hw)))
+                    # Mouth corner curve (positive = smiling up, negative = downturned)
+                    z_center_m = zs_arr[mys][np.abs(xs_arr[mxs] - x_center) <= 0.45 * mouth_half_width]
+                    z_corner_m = zs_arr[mys][np.abs(xs_arr[mxs] - x_center) >= 0.55 * mouth_half_width]
+                    if z_center_m.size > 0 and z_corner_m.size > 0:
+                        mouth_corner_dz = float(max(-0.02 * head_h, min(0.02 * head_h, np.mean(z_corner_m) - np.mean(z_center_m))))
+
+    mouth_y = _front_y_box(x_center, mouth_z, 0.22 * mid_half_w, 0.05 * head_h, nose_y + 0.08 * depth_span)
+    eye_l_y = _front_y_box(eye_lx, eye_lz, 0.16 * mid_half_w, 0.06 * head_h, nose_y + 0.12 * depth_span)
+    eye_r_y = _front_y_box(eye_rx_pos, eye_rz_pos, 0.16 * mid_half_w, 0.06 * head_h, nose_y + 0.12 * depth_span)
+
+    bbox_min_x = float(np.min(smooth_xl[row_ok])) if np.any(row_ok) else x_min_v
+    bbox_max_x = float(np.max(smooth_xr[row_ok])) if np.any(row_ok) else x_max_v
+    face_width = float(max(bbox_max_x - bbox_min_x, 2.0 * mid_half_w, 1e-4))
+    face_height = float(max(forehead_z - z_min_v, head_h, 1e-4))
+
+    return {
+        "landmark_source": landmark_source,
+        "chin": [round(x_center, 6), round(chin_y, 6), round(chin_z, 6)],
+        "mouth_center": [round(x_center, 6), round(mouth_y, 6), round(mouth_z, 6)],
+        "mouth_half_width": round(mouth_half_width, 6),
+        "mouth_corner_dz": round(mouth_corner_dz, 6),
+        "nose_tip": [round(x_center, 6), round(nose_y, 6), round(nose_z, 6)],
+        "eye_l": [round(eye_lx, 6), round(eye_l_y, 6), round(eye_lz, 6)],
+        "eye_r": [round(eye_rx_pos, 6), round(eye_r_y, 6), round(eye_rz_pos, 6)],
+        "eye_rx": round(eye_rx, 6),
+        "eye_rz": round(eye_rz, 6),
+        "eye_tilt": round(eye_tilt, 6),
+        "eye_upper_curve": eye_upper_curve,
+        "eye_lower_curve": eye_lower_curve,
+        "silhouette_profile": sil_prof,
+        "forehead_top": [round(x_center, 6), round(forehead_y, 6), round(forehead_z, 6)],
+        "head_center": [
+            round(x_center, 6),
+            round(float(0.5 * (d_p05 + d_p95)), 6),
+            round(float(0.5 * (chin_z + forehead_z)), 6),
+        ],
+        "face_width": round(face_width, 6),
+        "face_height": round(face_height, 6),
+        "face_depth": round(depth_span, 6),
+        "bbox_min": [round(bbox_min_x, 6), round(float(d_p05), 6), round(chin_z - 0.04 * head_h, 6)],
+        "bbox_max": [round(bbox_max_x, 6), round(float(d_p95), 6), round(forehead_z, 6)],
+    }
+
+
 __all__ = [
     "ellipse_mouth_profile",
     "gaussian_width_warp",
@@ -349,4 +841,5 @@ __all__ = [
     "biharmonic_interpolate",
     "compute_projection_stats",
     "compute_uv_metrics",
+    "detect_face_landmarks_from_raster",
 ]

@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 from . import (
     MAT_EYE_SURFACE,
@@ -40,7 +42,10 @@ from . import (
     VG_SW_PROTECT,
     make_report,
 )
+from .math_utils import detect_face_landmarks_from_raster
 from .shrinkwrap import apply_controlled_shrinkwrap
+
+GUIDE_COLLECTION = "Lida_Face_Guides"
 
 
 def _collect_world_verts(mesh_objects: list) -> np.ndarray:
@@ -150,12 +155,140 @@ def _sample_front_face_texture(face_objects: list) -> np.ndarray:
     return np.asarray(samples, dtype=np.float64)
 
 
+def _rasterize_front_face(
+    face_objects: list,
+    size: int = 192,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Orthographically rasterize front (-Y) face meshes + TEX_IMAGE onto (size, size) grids."""
+    bm_all = bmesh.new()
+    tris_v: list[tuple[Vector, Vector, Vector]] = []
+    tris_uv: list[tuple[Vector, Vector, Vector]] = []
+    tris_tex: list[int] = []
+    tex_cache: list[tuple[int, int, np.ndarray]] = []
+    has_any_tex = False
+
+    try:
+        for obj in face_objects:
+            if obj is None or obj.type != "MESH" or len(obj.data.polygons) == 0:
+                continue
+            me = obj.data
+            uv_layer = me.uv_layers.active
+            mat_map: dict[int, int] = {}
+            for mi, mat in enumerate(me.materials):
+                img = None
+                if mat is not None and getattr(mat, "node_tree", None) is not None:
+                    img = next(
+                        (n.image for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image is not None),
+                        None,
+                    )
+                if img is not None and img.size[0] > 0 and img.size[1] > 0:
+                    w_i, h_i = int(img.size[0]), int(img.size[1])
+                    px = np.empty(w_i * h_i * 4, dtype=np.float32)
+                    img.pixels.foreach_get(px)
+                    tex_cache.append((w_i, h_i, px.reshape(h_i, w_i, 4)))
+                    mat_map[mi] = len(tex_cache) - 1
+                    has_any_tex = True
+
+            mw = obj.matrix_world
+            me.calc_loop_triangles()
+            v_map = {v.index: bm_all.verts.new(mw @ v.co) for v in me.vertices}
+            bm_all.verts.ensure_lookup_table()
+            for lt in me.loop_triangles:
+                try:
+                    bm_all.faces.new([v_map[i] for i in lt.vertices])
+                except ValueError:
+                    continue
+                p0, p1, p2 = [mw @ me.vertices[i].co for i in lt.vertices]
+                if uv_layer is not None:
+                    u0, u1, u2 = [Vector(uv_layer.data[li].uv[:]) for li in lt.loops]
+                else:
+                    u0 = u1 = u2 = Vector((0.0, 0.0))
+                tris_v.append((p0, p1, p2))
+                tris_uv.append((u0, u1, u2))
+                tris_tex.append(mat_map.get(lt.material_index, -1))
+
+        if not tris_v:
+            empty = np.zeros((size, size, 3), dtype=np.float64)
+            return (
+                empty,
+                np.full((size, size), np.nan, dtype=np.float64),
+                np.zeros((size, size), dtype=bool),
+                np.zeros(size, dtype=np.float64),
+                np.zeros(size, dtype=np.float64),
+                False,
+            )
+
+        bm_all.normal_update()
+        bvh = BVHTree.FromBMesh(bm_all)
+    finally:
+        bm_all.free()
+
+    pts = np.asarray([[p.x, p.y, p.z] for tri in tris_v for p in tri], dtype=np.float64)
+    mn = pts.min(axis=0)
+    mx = pts.max(axis=0)
+
+    xs = np.linspace(float(mn[0]), float(mx[0]), size)
+    zs = np.linspace(float(mn[2]), float(mx[2]), size)
+    rgb = np.zeros((size, size, 3), dtype=np.float64)
+    depth = np.full((size, size), np.nan, dtype=np.float64)
+    valid = np.zeros((size, size), dtype=bool)
+
+    y_start = float(mn[1]) - 0.15
+    max_d = float(mx[1] - mn[1]) + 0.30
+    ray_dir = Vector((0.0, 1.0, 0.0))
+
+    for iz, z_v in enumerate(zs):
+        fz = float(z_v)
+        for ix, x_v in enumerate(xs):
+            loc, nrm, idx, _ = bvh.ray_cast(Vector((float(x_v), y_start, fz)), ray_dir, max_d)
+            if loc is None or idx is None or idx >= len(tris_v):
+                continue
+            if nrm is not None and nrm.y > 0.20:
+                continue
+            valid[iz, ix] = True
+            depth[iz, ix] = float(loc.y)
+            ti = tris_tex[idx]
+            if ti >= 0:
+                p0, p1, p2 = tris_v[idx]
+                v0 = p1 - p0
+                v1 = p2 - p0
+                v2 = loc - p0
+                d00 = v0.dot(v0)
+                d01 = v0.dot(v1)
+                d11 = v1.dot(v1)
+                d20 = v2.dot(v0)
+                d21 = v2.dot(v1)
+                denom = d00 * d11 - d01 * d01
+                if abs(denom) > 1e-12:
+                    bw = (d11 * d20 - d01 * d21) / denom
+                    bv = (d00 * d21 - d01 * d20) / denom
+                    bu = 1.0 - bw - bv
+                else:
+                    bu = bv = bw = 1.0 / 3.0
+                u0, u1, u2 = tris_uv[idx]
+                uv = bu * u0 + bw * u1 + bv * u2
+                tw, th, tpx = tex_cache[ti]
+                iu = int(min(tw - 1, max(0, (uv.x % 1.0) * tw)))
+                iv = int(min(th - 1, max(0, (uv.y % 1.0) * th)))
+                rgb[iz, ix] = tpx[iv, iu, :3]
+
+    return rgb, depth, valid, xs, zs, has_any_tex
+
+
 def estimate_face_landmarks(face_objects: list) -> dict:
-    """Estimate anime face landmarks using geometry plus front TEX_IMAGE eye/mouth detection."""
+    """Estimate anime face landmarks via orthographic 192x192 BVH rasterization + symmetry/contour analysis."""
     verts = _collect_world_verts([o for o in face_objects if o is not None])
     if verts.shape[0] == 0:
         raise ValueError("estimate_face_landmarks requires at least one non-empty face mesh.")
 
+    rgb, depth, valid, xs, zs, has_any_tex = _rasterize_front_face(face_objects, size=192)
+    if np.any(valid):
+        lm = detect_face_landmarks_from_raster(rgb, depth, valid, xs, zs)
+        if not has_any_tex and lm.get("landmark_source") == "raster_geometry":
+            lm["landmark_source"] = "geometry_only"
+        return lm
+
+    # Fallback if BVH orthographic raster produced zero front hits
     mn = verts.min(axis=0)
     mx = verts.max(axis=0)
     x_center = float(0.5 * (mn[0] + mx[0]))
@@ -163,153 +296,146 @@ def estimate_face_landmarks(face_objects: list) -> dict:
     face_height = float(max(mx[2] - mn[2], 1e-4))
     face_depth = float(max(mx[1] - mn[1], 1e-4))
     half_w = 0.5 * face_width
-
-    # Nose tip: most prominent -Y point in mid-face central band
-    nose_band = (
-        (np.abs(verts[:, 0] - x_center) <= 0.16 * face_width)
-        & (verts[:, 2] >= mn[2] + 0.25 * face_height)
-        & (verts[:, 2] <= mn[2] + 0.65 * face_height)
-    )
-    if np.any(nose_band):
-        cand = verts[nose_band]
-        nose_pt = cand[int(np.argmin(cand[:, 1]))]
-        nose_z = float(nose_pt[2])
-        nose_y = float(nose_pt[1])
-    else:
-        nose_z = float(mn[2] + 0.42 * face_height)
-        nose_y = float(mn[1])
-
-    # Chin tip: front-lower midline vertex
-    front_mid = (
-        (np.abs(verts[:, 0] - x_center) <= 0.20 * face_width)
-        & (verts[:, 1] <= mn[1] + 0.48 * face_depth)
-        & (verts[:, 2] <= nose_z - 0.10 * face_height)
-    )
-    if np.any(front_mid):
-        cand_chin = verts[front_mid]
-        chin_z = float(np.percentile(cand_chin[:, 2], 5.0))
-        chin_y = _front_y_at_xz(
-            verts,
-            x_center,
-            chin_z + 0.03 * face_height,
-            0.15 * face_width,
-            0.06 * face_height,
-            float(mn[1] + 0.25 * face_depth),
-        )
-    else:
-        chin_z = float(mn[2] + 0.14 * face_height)
-        chin_y = float(mn[1] + 0.25 * face_depth)
-
+    nose_z = float(mn[2] + 0.42 * face_height)
+    nose_y = float(mn[1])
+    chin_z = float(mn[2] + 0.14 * face_height)
+    chin_y = _front_y_at_xz(verts, x_center, chin_z + 0.03 * face_height, 0.15 * face_width, 0.06 * face_height, float(mn[1] + 0.25 * face_depth))
     forehead_z = float(mx[2])
-    forehead_y = _front_y_at_xz(
-        verts,
-        x_center,
-        forehead_z - 0.12 * face_height,
-        0.22 * face_width,
-        0.10 * face_height,
-        float(mn[1] + 0.15 * face_depth),
-    )
-
-    # Geometric baseline estimates
+    forehead_y = _front_y_at_xz(verts, x_center, forehead_z - 0.12 * face_height, 0.22 * face_width, 0.10 * face_height, float(mn[1] + 0.15 * face_depth))
     mouth_z = float(chin_z + 0.50 * (nose_z - chin_z))
-    mouth_half_width = float(0.17 * half_w)
-
-    eye_z_geom = float(nose_z + 0.20 * (forehead_z - nose_z))
-    eye_x_off = float(0.46 * half_w)
-    eye_lx = x_center - eye_x_off
-    eye_rx_pos = x_center + eye_x_off
-    eye_lz = eye_z_geom
-    eye_rz_pos = eye_z_geom
+    eye_z = float(nose_z + 0.20 * (forehead_z - nose_z))
     eye_rx = float(0.24 * half_w)
     eye_rz = float(0.115 * face_height)
-    landmark_source = "geometry_only"
-
-    # Texture-based refinement when front-facing TEX_IMAGE samples exist
-    tex_pts = _sample_front_face_texture(face_objects)
-    if tex_pts.shape[0] >= 50:
-        skin_lum = float(np.median(tex_pts[:, 6]))
-        # Eye iris + lash band (excludes brow above nose_z + 0.24*face_height)
-        eye_band = (
-            (tex_pts[:, 2] >= nose_z + 0.02 * face_height)
-            & (tex_pts[:, 2] <= nose_z + 0.23 * face_height)
-            & ((tex_pts[:, 6] < skin_lum - 0.13) | ((tex_pts[:, 5] - tex_pts[:, 3]) > 0.03))
-        )
-        l_mask = eye_band & (tex_pts[:, 0] < x_center - 0.16 * half_w) & (tex_pts[:, 0] > x_center - 0.85 * half_w)
-        r_mask = eye_band & (tex_pts[:, 0] > x_center + 0.16 * half_w) & (tex_pts[:, 0] < x_center + 0.85 * half_w)
-
-        rx_cands: list[float] = []
-        rz_cands: list[float] = []
-        if int(np.sum(l_mask)) >= 12:
-            sub_l = tex_pts[l_mask]
-            lx0, lx1 = np.percentile(sub_l[:, 0], [5.0, 95.0])
-            lz0, lz1 = np.percentile(sub_l[:, 2], [5.0, 95.0])
-            eye_lx = float(0.5 * (lx0 + lx1))
-            eye_lz = float(0.5 * (lz0 + lz1))
-            rx_cands.append(float(0.5 * (lx1 - lx0) * 1.04))
-            rz_cands.append(float(0.5 * (lz1 - lz0) * 1.18))
-            landmark_source = "geometry_plus_texture"
-        if int(np.sum(r_mask)) >= 12:
-            sub_r = tex_pts[r_mask]
-            rx0, rx1 = np.percentile(sub_r[:, 0], [5.0, 95.0])
-            rz0, rz1 = np.percentile(sub_r[:, 2], [5.0, 95.0])
-            eye_rx_pos = float(0.5 * (rx0 + rx1))
-            eye_rz_pos = float(0.5 * (rz0 + rz1))
-            rx_cands.append(float(0.5 * (rx1 - rx0) * 1.04))
-            rz_cands.append(float(0.5 * (rz1 - rz0) * 1.18))
-            landmark_source = "geometry_plus_texture"
-
-        if rx_cands:
-            eye_rx = float(max(0.20 * half_w, min(0.32 * half_w, np.mean(rx_cands))))
-        if rz_cands:
-            eye_rz = float(max(0.08 * face_height, min(0.14 * face_height, np.mean(rz_cands))))
-
-        # Mouth painted line refinement
-        m_band = (
-            (tex_pts[:, 2] >= chin_z + 0.25 * max(nose_z - chin_z, 1e-4))
-            & (tex_pts[:, 2] <= chin_z + 0.72 * max(nose_z - chin_z, 1e-4))
-            & (np.abs(tex_pts[:, 0] - x_center) <= 0.26 * half_w)
-            & ((tex_pts[:, 6] < skin_lum - 0.06) | ((tex_pts[:, 3] - tex_pts[:, 4]) > 0.06))
-        )
-        if int(np.sum(m_band)) >= 4:
-            sub_m = tex_pts[m_band]
-            mouth_z = float(np.median(sub_m[:, 2]))
-            mx0, mx1 = np.percentile(sub_m[:, 0], [10.0, 90.0])
-            est_hw = 0.5 * (mx1 - mx0)
-            if est_hw >= 0.08 * half_w:
-                mouth_half_width = float(max(0.12 * half_w, min(0.24 * half_w, est_hw)))
-
-    mouth_y = _front_y_at_xz(
-        verts, x_center, mouth_z, 0.15 * face_width, 0.06 * face_height, float(nose_y + 0.08 * face_depth)
-    )
-    eye_l_y = _front_y_at_xz(
-        verts, eye_lx, eye_lz, 0.12 * face_width, 0.08 * face_height, float(nose_y + 0.12 * face_depth)
-    )
-    eye_r_y = _front_y_at_xz(
-        verts, eye_rx_pos, eye_rz_pos, 0.12 * face_width, 0.08 * face_height, float(nose_y + 0.12 * face_depth)
-    )
-
+    default_s = [-0.88 + 0.22 * i for i in range(9)]
     return {
-        "landmark_source": landmark_source,
+        "landmark_source": "geometry_only",
         "chin": [round(x_center, 6), round(chin_y, 6), round(chin_z, 6)],
-        "mouth_center": [round(x_center, 6), round(mouth_y, 6), round(mouth_z, 6)],
-        "mouth_half_width": round(mouth_half_width, 6),
+        "mouth_center": [round(x_center, 6), round(float(nose_y + 0.08 * face_depth), 6), round(mouth_z, 6)],
+        "mouth_half_width": round(0.17 * half_w, 6),
+        "mouth_corner_dz": 0.0,
         "nose_tip": [round(x_center, 6), round(nose_y, 6), round(nose_z, 6)],
-        "eye_l": [round(eye_lx, 6), round(eye_l_y, 6), round(eye_lz, 6)],
-        "eye_r": [round(eye_rx_pos, 6), round(eye_r_y, 6), round(eye_rz_pos, 6)],
+        "eye_l": [round(x_center - 0.46 * half_w, 6), round(float(nose_y + 0.12 * face_depth), 6), round(eye_z, 6)],
+        "eye_r": [round(x_center + 0.46 * half_w, 6), round(float(nose_y + 0.12 * face_depth), 6), round(eye_z, 6)],
         "eye_rx": round(eye_rx, 6),
         "eye_rz": round(eye_rz, 6),
+        "eye_tilt": 0.0,
+        "eye_upper_curve": [round(math.sqrt(max(0.0, 1.0 - s * s)), 4) for s in default_s],
+        "eye_lower_curve": [round(-math.sqrt(max(0.0, 1.0 - s * s)), 4) for s in default_s],
+        "silhouette_profile": [[round(float(z_p), 6), round(x_center - half_w, 6), round(x_center + half_w, 6)] for z_p in np.linspace(float(mn[2]), forehead_z, 17)],
         "forehead_top": [round(x_center, 6), round(forehead_y, 6), round(forehead_z, 6)],
-        "head_center": [
-            round(x_center, 6),
-            round(float(0.5 * (mn[1] + mx[1])), 6),
-            round(float(0.5 * (mn[2] + mx[2])), 6),
-        ],
+        "head_center": [round(x_center, 6), round(float(0.5 * (mn[1] + mx[1])), 6), round(float(0.5 * (mn[2] + mx[2])), 6)],
         "face_width": round(face_width, 6),
         "face_height": round(face_height, 6),
         "face_depth": round(face_depth, 6),
         "bbox_min": [round(float(v), 6) for v in mn],
         "bbox_max": [round(float(v), 6) for v in mx],
     }
+
+
+def _get_or_create_guide_collection(collection_name: str = GUIDE_COLLECTION):
+    coll = bpy.data.collections.get(collection_name)
+    if coll is None:
+        coll = bpy.data.collections.new(collection_name)
+        bpy.context.scene.collection.children.link(coll)
+    coll.hide_viewport = False
+    coll.hide_render = True
+    return coll
+
+
+def create_or_update_face_guides(landmarks: dict, collection_name: str = GUIDE_COLLECTION) -> dict:
+    """Create or update 5 interactive 3D Empty guide pins in Viewport for fine-tuning face landmarks."""
+    coll = _get_or_create_guide_collection(collection_name)
+    tilt = float(landmarks.get("eye_tilt", 0.0))
+    eye_rx = float(landmarks.get("eye_rx", 0.015))
+    eye_rz = float(landmarks.get("eye_rz", 0.010))
+    mouth_hw = float(landmarks.get("mouth_half_width", 0.014))
+
+    specs = [
+        ("Lida_Guide_Eye_L", landmarks["eye_l"], (eye_rx, 0.004, eye_rz), (0.0, tilt, 0.0), "CUBE"),
+        ("Lida_Guide_Eye_R", landmarks["eye_r"], (eye_rx, 0.004, eye_rz), (0.0, -tilt, 0.0), "CUBE"),
+        ("Lida_Guide_Mouth", landmarks["mouth_center"], (mouth_hw, 0.004, 0.004), (0.0, 0.0, 0.0), "SINGLE_ARROW"),
+        ("Lida_Guide_Nose", landmarks["nose_tip"], (0.005, 0.005, 0.005), (0.0, 0.0, 0.0), "PLAIN_AXES"),
+        ("Lida_Guide_Chin", landmarks["chin"], (0.008, 0.004, 0.004), (0.0, 0.0, 0.0), "PLAIN_AXES"),
+    ]
+
+    created: list[str] = []
+    for name, loc, scl, rot, disp in specs:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            obj = bpy.data.objects.new(name, None)
+            coll.objects.link(obj)
+        elif obj.name not in coll.objects:
+            coll.objects.link(obj)
+        obj.empty_display_type = disp
+        obj.empty_display_size = 1.0
+        obj.location = (float(loc[0]), float(loc[1]) - 0.004, float(loc[2]))
+        obj.scale = scl
+        obj.rotation_euler = rot
+        obj.hide_render = True
+        obj.hide_viewport = False
+        created.append(obj.name)
+
+    return {"status": "ok", "collection": coll.name, "guides": created}
+
+
+def apply_face_guides_to_landmarks(landmarks: dict, collection_name: str = GUIDE_COLLECTION) -> dict:
+    """Update a copy of ``landmarks`` from Viewport guide Empty transforms if present."""
+    coll = bpy.data.collections.get(collection_name)
+    if coll is None:
+        return landmarks
+    out = json.loads(json.dumps(landmarks, default=list))
+    by_name = {o.name: o for o in coll.objects if o is not None}
+    if not by_name:
+        return out
+
+    el = by_name.get("Lida_Guide_Eye_L")
+    er = by_name.get("Lida_Guide_Eye_R")
+    gm = by_name.get("Lida_Guide_Mouth")
+    gn = by_name.get("Lida_Guide_Nose")
+    gc = by_name.get("Lida_Guide_Chin")
+
+    rx_vals: list[float] = []
+    rz_vals: list[float] = []
+    tilt_vals: list[float] = []
+    if el is not None:
+        out["eye_l"] = [round(float(el.location.x), 6), round(float(el.location.y) + 0.004, 6), round(float(el.location.z), 6)]
+        rx_vals.append(max(0.003, abs(float(el.scale.x))))
+        rz_vals.append(max(0.002, abs(float(el.scale.z))))
+        tilt_vals.append(float(el.rotation_euler.y))
+    if er is not None:
+        out["eye_r"] = [round(float(er.location.x), 6), round(float(er.location.y) + 0.004, 6), round(float(er.location.z), 6)]
+        rx_vals.append(max(0.003, abs(float(er.scale.x))))
+        rz_vals.append(max(0.002, abs(float(er.scale.z))))
+        tilt_vals.append(-float(er.rotation_euler.y))
+    if rx_vals:
+        out["eye_rx"] = round(float(np.mean(rx_vals)), 6)
+    if rz_vals:
+        out["eye_rz"] = round(float(np.mean(rz_vals)), 6)
+    if tilt_vals:
+        out["eye_tilt"] = round(max(-0.45, min(0.45, float(np.mean(tilt_vals)))), 6)
+
+    if gm is not None:
+        out["mouth_center"] = [round(float(gm.location.x), 6), round(float(gm.location.y) + 0.004, 6), round(float(gm.location.z), 6)]
+        out["mouth_half_width"] = round(max(0.003, abs(float(gm.scale.x))), 6)
+    if gn is not None:
+        out["nose_tip"] = [round(float(gn.location.x), 6), round(float(gn.location.y) + 0.004, 6), round(float(gn.location.z), 6)]
+    if gc is not None:
+        out["chin"] = [round(float(gc.location.x), 6), round(float(gc.location.y) + 0.004, 6), round(float(gc.location.z), 6)]
+
+    out["landmark_source"] = f"{out.get('landmark_source', 'auto')}+guides"
+    return out
+
+
+def clear_face_guides(collection_name: str = GUIDE_COLLECTION) -> dict:
+    """Remove all face guide Empties and their collection."""
+    coll = bpy.data.collections.get(collection_name)
+    removed = 0
+    if coll is not None:
+        for obj in list(coll.objects):
+            bpy.data.objects.remove(obj, do_unlink=True)
+            removed += 1
+        bpy.data.collections.remove(coll)
+    return {"status": "ok", "removed": removed}
 
 
 def _get_or_create_material(name: str, base_color: tuple[float, float, float, float]):
@@ -584,16 +710,46 @@ def build_parametric_anime_face(
     eye_rx = float(landmarks["eye_rx"])
     eye_rz = float(landmarks["eye_rz"])
 
-    # Row-aware X layout so eye blocks wrap cleanly outside the full painted eyes
-    def _row_col_x(c: int, r: int) -> float:
-        # Upper (eye) X profile
-        el_l = max(cx - 0.92 * half_w, eye_lx - 1.38 * eye_rx)
-        el_r = min(cx - 0.06 * half_w, eye_lx + 1.38 * eye_rx)
-        er_l = max(cx + 0.06 * half_w, eye_rx_c - 1.38 * eye_rx)
-        er_r = min(cx + 0.92 * half_w, eye_rx_c + 1.38 * eye_rx)
+    # Row-aware silhouette contour & smooth column flow (eliminates forehead corner ears and cheek steps)
+    sil_prof = landmarks.get("silhouette_profile") or []
+    if len(sil_prof) >= 2:
+        sil_zs = np.array([float(p[0]) for p in sil_prof], dtype=np.float64)
+        sil_xls = np.array([float(p[1]) for p in sil_prof], dtype=np.float64)
+        sil_xrs = np.array([float(p[2]) for p in sil_prof], dtype=np.float64)
+    else:
+        sil_zs = None
+        sil_xls = None
+        sil_xrs = None
+
+    def _row_bounds_x(z_val: float, r_idx: int) -> tuple[float, float]:
+        if sil_zs is not None:
+            xl_raw = float(np.interp(z_val, sil_zs, sil_xls))
+            xr_raw = float(np.interp(z_val, sil_zs, sil_xrs))
+            # Keep 2% inset margin from outer silhouette so corners sit strictly on front skin
+            xc_r = 0.5 * (xl_raw + xr_raw)
+            hw_r = max(0.015, 0.5 * (xr_raw - xl_raw) * 0.96)
+            return float(xc_r - hw_r), float(xc_r + hw_r)
+        if r_idx < mr0:
+            x_taper = 0.44 + 0.56 * (r_idx / mr0)
+        elif r_idx > 12:
+            x_taper = 1.0 - 0.26 * ((r_idx - 12) / max(nz - 12, 1))
+        else:
+            x_taper = 0.95
+        return float(cx - half_w * x_taper), float(cx + half_w * x_taper)
+
+    def _row_col_x(c: int, r: int, x_min_r: float, x_max_r: float) -> float:
+        # Upper (eye) X profile inside smoothed silhouette bounds
+        el_l = max(x_min_r + 0.04 * (x_max_r - x_min_r), eye_lx - 1.32 * eye_rx)
+        el_r = min(cx - 0.06 * half_w, eye_lx + 1.32 * eye_rx)
+        er_l = max(cx + 0.06 * half_w, eye_rx_c - 1.32 * eye_rx)
+        er_r = min(x_max_r - 0.04 * (x_max_r - x_min_r), eye_rx_c + 1.32 * eye_rx)
+        if el_r <= el_l + 1e-4:
+            el_l, el_r = eye_lx - 0.015, eye_lx + 0.015
+        if er_r <= er_l + 1e-4:
+            er_l, er_r = eye_rx_c - 0.015, eye_rx_c + 0.015
 
         if c <= el_c0:
-            x_up = (cx - half_w) + (c / el_c0) * (el_l - (cx - half_w))
+            x_up = x_min_r + (c / el_c0) * (el_l - x_min_r)
         elif c <= el_c1:
             x_up = el_l + ((c - el_c0) / eye_cols) * (el_r - el_l)
         elif c <= er_c0:
@@ -601,33 +757,47 @@ def build_parametric_anime_face(
         elif c <= er_c1:
             x_up = er_l + ((c - er_c0) / eye_cols) * (er_r - er_l)
         else:
-            x_up = er_r + ((c - er_c1) / (nx - er_c1)) * ((cx + half_w) - er_r)
+            x_up = er_r + ((c - er_c1) / (nx - er_c1)) * (x_max_r - er_r)
 
         # Lower (mouth) X profile
-        outer_mouth_x = min(0.58 * half_w, max(1.80 * mouth_hw, 0.28 * half_w))
+        outer_mouth_x = min(0.55 * (cx - x_min_r), 0.55 * (x_max_r - cx), max(1.75 * mouth_hw, 0.28 * half_w))
         if c <= mc0:
-            x_lo = (cx - half_w) + (c / mc0) * ((cx - outer_mouth_x) - (cx - half_w))
+            x_lo = x_min_r + (c / mc0) * ((cx - outer_mouth_x) - x_min_r)
         elif c <= mc1:
             x_lo = (cx - outer_mouth_x) + ((c - mc0) / mouth_cols) * (2.0 * outer_mouth_x)
         else:
-            x_lo = (cx + outer_mouth_x) + ((c - mc1) / (nx - mc1)) * ((cx + half_w) - (cx + outer_mouth_x))
+            x_lo = (cx + outer_mouth_x) + ((c - mc1) / (nx - mc1)) * (x_max_r - (cx + outer_mouth_x))
 
-        if r <= 6:
+        # Smooth transition between mouth block (r<=5) and eye block (r>=9)
+        if r <= 5:
             return float(x_lo)
-        if r >= 8:
+        if r >= 9:
             return float(x_up)
-        return float(0.5 * (x_lo + x_up))
+        t_mix = (r - 5) / 4.0
+        t_smooth = t_mix * t_mix * (3.0 - 2.0 * t_mix)
+        return float((1.0 - t_smooth) * x_lo + t_smooth * x_up)
 
+    eye_z_bot_target = min(eye_z_avg - 1.28 * eye_rz, nose_z + 0.015)
+    z0_base = max(z0 + 0.015 * (z1 - z0), chin_z - 0.02 * (z1 - z0))
+    z5_raw = min(nose_z - 0.05 * max(nose_z - mouth_z, 0.008), mouth_z + 0.52 * max(nose_z - mouth_z, 0.008), eye_z_bot_target - 0.006)
+    z3_raw = max(z0_base + 0.004, min(z5_raw - 0.004, mouth_z - 0.50 * max(mouth_z - chin_z, 0.012)))
     z_anchors = {
-        0: z0 + 0.02 * (z1 - z0),
-        3: max(z0 + 0.08 * (z1 - z0), mouth_z - 0.55 * (mouth_z - chin_z)),
-        5: min(nose_z - 0.10 * (nose_z - mouth_z), mouth_z + 0.55 * (nose_z - mouth_z)),
-        9: eye_z_avg - 1.45 * eye_rz,
-        11: eye_z_avg + 1.45 * eye_rz,
-        18: z1 - 0.01 * (z1 - z0),
+        0: min(z0_base, z3_raw - 0.004),
+        3: z3_raw,
+        5: max(z3_raw + 0.004, z5_raw),
+        9: max(z5_raw + 0.0048, eye_z_bot_target),
+        11: max(eye_z_bot_target + 0.006, eye_z_avg + 1.28 * eye_rz),
+        18: max(eye_z_avg + 1.28 * eye_rz + 0.012, z1 - 0.015 * (z1 - z0)),
     }
-    row_z = np.empty(nz + 1, dtype=np.float64)
+    # Ensure strictly ascending Z anchors with gentle 1.2mm minimum step per row
     sorted_keys = sorted(z_anchors.keys())
+    for k in range(1, len(sorted_keys)):
+        k_prev, k_cur = sorted_keys[k - 1], sorted_keys[k]
+        min_gap = 0.0012 * (k_cur - k_prev)
+        if z_anchors[k_cur] <= z_anchors[k_prev] + min_gap:
+            z_anchors[k_cur] = z_anchors[k_prev] + min_gap
+
+    row_z = np.empty(nz + 1, dtype=np.float64)
     for k in range(len(sorted_keys) - 1):
         a, b = sorted_keys[k], sorted_keys[k + 1]
         for r in range(a, b + 1):
@@ -667,32 +837,57 @@ def build_parametric_anime_face(
             return True
         return False
 
-    grid_verts: dict[tuple[int, int], bmesh.types.BMVert] = {}
-    uv_coords: dict[bmesh.types.BMVert, tuple[float, float]] = {}
+    def _is_fixed_grid_xz(c: int, r: int) -> bool:
+        if c in (0, nx, c_mid) or r in (0, nz):
+            return True
+        if (mc0 - 1 <= c <= mc1 + 1) and (mr0 - 1 <= r <= mr1 + 1):
+            return True
+        if (el_c0 - 1 <= c <= el_c1 + 1) and (e_r0 - 1 <= r <= e_r1 + 1):
+            return True
+        if (er_c0 - 1 <= c <= er_c1 + 1) and (e_r0 - 1 <= r <= e_r1 + 1):
+            return True
+        return False
 
+    # Compute 2D grid (x, z) and relax cheek/forehead grid vertices tangentially
+    raw_xz: dict[tuple[int, int], tuple[float, float]] = {}
     for r in range(nz + 1):
-        z = float(row_z[r])
-        if r < mr0:
-            x_taper = 0.44 + 0.56 * (r / mr0)
-        elif r > 12:
-            x_taper = 1.0 - 0.26 * ((r - 12) / max(nz - 12, 1))
-        else:
-            x_taper = 0.95
-
+        z_r = float(row_z[r])
+        x_min_r, x_max_r = _row_bounds_x(z_r, r)
         for c in range(nx + 1):
             if _is_inside_hole(c, r):
                 continue
-            raw_x = _row_col_x(c, r)
-            x = cx + (raw_x - cx) * x_taper
-            y = _surface_y_profile(x, z, landmarks)
-            v = bm.verts.new((x, y, z))
-            grid_verts[(c, r)] = v
-            vg_sets[VG_SW_FREE].add(v)
-            if r <= 1:
-                vg_sets[VG_JAW_FIXED].add(v)
-            u_uv = 0.5 + 0.44 * ((x - cx) / half_w)
-            v_uv = 0.28 + 0.68 * ((z - z0) / max(z1 - z0, 1e-4))
-            uv_coords[v] = (float(u_uv), float(v_uv))
+            raw_xz[(c, r)] = (_row_col_x(c, r, x_min_r, x_max_r), z_r)
+
+    for _ in range(15):
+        next_xz = dict(raw_xz)
+        for (c, r), (cur_x, cur_z) in raw_xz.items():
+            if _is_fixed_grid_xz(c, r):
+                continue
+            nbrs = [
+                raw_xz[(c + dc, r + dr)]
+                for dc, dr in ((-1, 0), (1, 0), (0, -1), (0, 1))
+                if (c + dc, r + dr) in raw_xz
+            ]
+            if len(nbrs) >= 2:
+                mx_n = sum(p[0] for p in nbrs) / len(nbrs)
+                mz_n = sum(p[1] for p in nbrs) / len(nbrs)
+                # Keep Z rows monotonic while relaxing X smoothly across forehead and cheeks
+                next_xz[(c, r)] = (0.65 * cur_x + 0.35 * mx_n, 0.85 * cur_z + 0.15 * mz_n)
+        raw_xz = next_xz
+
+    grid_verts: dict[tuple[int, int], bmesh.types.BMVert] = {}
+    uv_coords: dict[bmesh.types.BMVert, tuple[float, float]] = {}
+
+    for (c, r), (x, z) in raw_xz.items():
+        y = _surface_y_profile(x, z, landmarks)
+        v = bm.verts.new((x, y, z))
+        grid_verts[(c, r)] = v
+        vg_sets[VG_SW_FREE].add(v)
+        if r <= 1:
+            vg_sets[VG_JAW_FIXED].add(v)
+        u_uv = 0.5 + 0.44 * ((x - cx) / half_w)
+        v_uv = 0.28 + 0.68 * ((z - z0) / max(z1 - z0, 1e-4))
+        uv_coords[v] = (float(u_uv), float(v_uv))
 
     outer_skin_faces: list[bmesh.types.BMFace] = []
     for r in range(nz):
@@ -714,12 +909,19 @@ def build_parametric_anime_face(
             f.material_index = 0
             outer_skin_faces.append(f)
 
-    # --- Build Left & Right Eye Concentric Almond Loops + Eyelid Inner Wall + Independent Eyeball ---
+    # --- Build Left & Right Eye Concentric Contour-Fitted Loops + Eyelid Inner Wall + Independent Eyeball ---
     eye_wall_faces: list[tuple[bmesh.types.BMFace, int, str]] = []  # (face, ring_step, side)
     eye_uv_boxes = {
         "L": (0.04, 0.20, 0.04, 0.20),
         "R": (0.22, 0.38, 0.04, 0.20),
     }
+    eye_tilt = float(landmarks.get("eye_tilt", 0.0))
+    cos_tilt = math.cos(eye_tilt)
+    sin_tilt = math.sin(eye_tilt)
+    curve_s_grid = np.linspace(-0.88, 0.88, 9)
+    raw_up_curve = landmarks.get("eye_upper_curve")
+    raw_lo_curve = landmarks.get("eye_lower_curve")
+    eye_meta_loops: dict[str, Any] = {}
 
     for side_tag, ec0, ec1, ex_c, ez_c in (
         ("L", el_c0, el_c1, eye_lx, eye_lz),
@@ -730,27 +932,73 @@ def build_parametric_anime_face(
         e_len = len(e_outer_loop)
         e_half = e_len // 2
 
+        box_xs = [v.co.x for v in e_outer_loop]
+        box_zs = [v.co.z for v in e_outer_loop]
+        box_half_x = max(0.5 * (max(box_xs) - min(box_xs)), 1e-4)
+        box_half_z = max(0.5 * (max(box_zs) - min(box_zs)), 1e-4)
+        box_cx = 0.5 * (min(box_xs) + max(box_xs))
+        box_cz = 0.5 * (min(box_zs) + max(box_zs))
+
+        # Strict interior bounding box from the actual left/right/top/bottom rim vertices (guarantees 0 UV flips)
+        x_left_safe = max(e_outer_loop[idx].co.x for idx in (0, 1, e_len - 1)) + 0.0012
+        x_right_safe = min(e_outer_loop[idx].co.x for idx in (e_half - 1, e_half, e_half + 1)) - 0.0012
+        z_bot_safe = max(e_outer_loop[idx].co.z for idx in range(1, e_half)) + 0.0010
+        z_top_safe = min(e_outer_loop[idx].co.z for idx in range(e_half + 1, e_len)) - 0.0010
+        if x_right_safe <= x_left_safe + 0.004:
+            x_left_safe = box_cx - 0.45 * box_half_x
+            x_right_safe = box_cx + 0.45 * box_half_x
+        if z_top_safe <= z_bot_safe + 0.004:
+            z_bot_safe = box_cz - 0.45 * box_half_z
+            z_top_safe = box_cz + 0.45 * box_half_z
+        safe_cx = 0.5 * (x_left_safe + x_right_safe)
+        safe_cz = 0.5 * (z_bot_safe + z_top_safe)
+        safe_hx = 0.5 * (x_right_safe - x_left_safe)
+        safe_hz = 0.5 * (z_top_safe - z_bot_safe)
+
         prev_loop = e_outer_loop
-        # 3 concentric almond-ellipse quad rings (orbital_ring -> eyelid_fold -> eyelid_rim)
+        # 3 concentric almond/detected-contour quad rings (orbital_ring -> eyelid_fold -> eyelid_rim)
         for ring_idx in range(1, n_eye_rings + 1):
             frac = ring_idx / n_eye_rings
-            # Rim wraps cleanly around the outer border of the painted iris + sclera
-            r_scale_x = 1.20 - 0.20 * frac
-            r_scale_z = 1.18 - 0.22 * frac
+            eff_rx = min(eye_rx * (1.06 - 0.06 * frac), safe_hx * 0.96)
+            eff_rz = min(eye_rz * (1.06 - 0.06 * frac), safe_hz * 0.96)
             cur_loop: list[bmesh.types.BMVert] = []
             for k in range(e_len):
                 theta = math.pi + (k / e_half) * math.pi
                 cos_t = math.cos(theta)
                 sin_t = math.sin(theta)
-                almond_z = sin_t * (1.0 - 0.16 * abs(cos_t)) + (0.06 * max(0.0, sin_t))
-                tx = ex_c + eye_rx * r_scale_x * cos_t
-                tz = ez_c + eye_rz * r_scale_z * almond_z
+                # Blend detected upper/lower eyelid curve with smooth almond contour
+                s_outer = (-cos_t) if side_tag == "L" else cos_t
+                if sin_t >= 0.0:
+                    if isinstance(raw_up_curve, list) and len(raw_up_curve) == 9:
+                        det_z = float(np.interp(s_outer, curve_s_grid, raw_up_curve))
+                        almond_z = 0.55 * det_z + 0.45 * (sin_t * (1.0 - 0.14 * abs(cos_t)) + 0.05 * sin_t)
+                    else:
+                        almond_z = sin_t * (1.0 - 0.16 * abs(cos_t)) + (0.06 * max(0.0, sin_t))
+                else:
+                    if isinstance(raw_lo_curve, list) and len(raw_lo_curve) == 9:
+                        det_z = float(np.interp(s_outer, curve_s_grid, raw_lo_curve))
+                        almond_z = 0.55 * det_z + 0.45 * (sin_t * (1.0 - 0.14 * abs(cos_t)))
+                    else:
+                        almond_z = sin_t * (1.0 - 0.16 * abs(cos_t))
+
+                lx_rel = eff_rx * cos_t
+                lz_rel = eff_rz * almond_z
+                # Apply bilateral eye tilt (positive eye_tilt = outer corner up)
+                if side_tag == "L":
+                    rx_rot = cos_tilt * lx_rel + sin_tilt * lz_rel
+                    rz_rot = -sin_tilt * lx_rel + cos_tilt * lz_rel
+                else:
+                    rx_rot = cos_tilt * lx_rel - sin_tilt * lz_rel
+                    rz_rot = sin_tilt * lx_rel + cos_tilt * lz_rel
+                tx = max(x_left_safe, min(x_right_safe, 0.7 * ex_c + 0.3 * safe_cx + rx_rot))
+                tz = max(z_bot_safe, min(z_top_safe, 0.7 * ez_c + 0.3 * safe_cz + rz_rot))
+
                 ox0, oz0 = e_outer_loop[k].co.x, e_outer_loop[k].co.z
                 nx_p = (1.0 - frac) * ox0 + frac * tx
                 nz_p = (1.0 - frac) * oz0 + frac * tz
                 ny_p = _surface_y_profile(nx_p, nz_p, landmarks)
                 if ring_idx == n_eye_rings:
-                    ny_p -= 0.0002  # subtle eyelid lip without deep cliff
+                    ny_p -= 0.00015  # subtle eyelid lip without deep cliff
                 nv = bm.verts.new((nx_p, ny_p, nz_p))
 
                 if ring_idx == n_eye_rings:
@@ -778,14 +1026,15 @@ def build_parametric_anime_face(
                 outer_skin_faces.append(f)
             prev_loop = cur_loop
 
-        # Shallow 2-ring eyelid thickness inner wall (dy_in = 0.0010 -> 0.0016m, avoids dark canyon gap)
+        # Shallow 2-ring eyelid thickness inner wall (aligned per-vertex in fit_face_template_to_target)
         rim_loop = prev_loop
-        for w_step, (dy_in, expand) in enumerate(((0.0010, 1.02), (0.0016, 1.04)), start=1):
+        wall_rings_verts: list[list[bmesh.types.BMVert]] = []
+        for w_step, (dy_in, expand) in enumerate(((0.0010, 1.015), (0.0020, 1.030)), start=1):
             wall_loop: list[bmesh.types.BMVert] = []
-            for bv in prev_loop:
+            for k, bv in enumerate(rim_loop):
                 nx_p = ex_c + (bv.co.x - ex_c) * expand
                 nz_p = ez_c + (bv.co.z - ez_c) * expand
-                ny_p = bv.co.y + (0.0010 if w_step == 1 else 0.0006)
+                ny_p = bv.co.y + dy_in
                 nv = bm.verts.new((nx_p, ny_p, nz_p))
                 vg_sets[VG_EYE_INNER_WALL].add(nv)
                 vg_sets[VG_SW_PROTECT].add(nv)
@@ -795,7 +1044,14 @@ def build_parametric_anime_face(
                 f = bm.faces.new((prev_loop[k], prev_loop[kn], wall_loop[kn], wall_loop[k]))
                 f.material_index = 0
                 eye_wall_faces.append((f, w_step, side_tag))
+            wall_rings_verts.append(wall_loop)
             prev_loop = wall_loop
+
+        eye_meta_loops[side_tag] = {
+            "center": [round(float(ex_c), 6), round(float(ez_c), 6)],
+            "rim": rim_loop,
+            "walls": wall_rings_verts,
+        }
 
         if add_eyeballs:
             rim_y_mean = float(np.mean([v.co.y for v in rim_loop]))
@@ -803,8 +1059,8 @@ def build_parametric_anime_face(
             _add_quad_eyeball_dome(
                 bm,
                 center_xyz=(ex_c, rim_y_mean + 0.0014, ez_c),
-                rx=eye_rx * 1.08,
-                rz=eye_rz * 1.04,
+                rx=eye_rx * 1.10,
+                rz=eye_rz * 1.08,
                 depth=0.0045,
                 mat_idx=3,  # MAT_EYE_SURFACE
                 uv_layer=bm.loops.layers.uv.get(UV_LAYER_NAME) or bm.loops.layers.uv.new(UV_LAYER_NAME),
@@ -1115,6 +1371,14 @@ def build_parametric_anime_face(
 
     obj = bpy.data.objects.new(name, me)
     obj["lida_category"] = "face"
+    eye_ring_map_idx = {}
+    for s_tag, em in eye_meta_loops.items():
+        eye_ring_map_idx[s_tag] = {
+            "center": em["center"],
+            "rim": [bm_vert_to_idx[v] for v in em["rim"] if v in bm_vert_to_idx],
+            "walls": [[bm_vert_to_idx[v] for v in w_ring if v in bm_vert_to_idx] for w_ring in em["walls"]],
+        }
+    obj["lida_eye_wall_meta"] = json.dumps(eye_ring_map_idx)
     target_col = collection if collection is not None else bpy.context.scene.collection
     target_col.objects.link(obj)
 
@@ -1192,7 +1456,29 @@ def fit_face_template_to_target(
         mode="FRONT_Y",
     )
 
-    # Translate mouth interior, eyeball domes, and eyelid inner walls to follow fitted rims
+    # Gentle Y-only smoothing on eye & mouth rim loops so rim contours hug surface smoothly without XZ drift
+    edge_nbrs: dict[int, list[int]] = {}
+    for edge in me.edges:
+        a, b = int(edge.vertices[0]), int(edge.vertices[1])
+        edge_nbrs.setdefault(a, []).append(b)
+        edge_nbrs.setdefault(b, []).append(a)
+    for rim_group_ids in (eye_l_idx, eye_r_idx, mouth_rim_only):
+        rim_set = set(rim_group_ids)
+        if not rim_set:
+            continue
+        for _ in range(2):
+            new_ys: dict[int, float] = {}
+            for vi in rim_group_ids:
+                nbr_r = [ni for ni in edge_nbrs.get(vi, []) if ni in rim_set]
+                if len(nbr_r) >= 2:
+                    mean_y = sum(float(me.vertices[ni].co.y) for ni in nbr_r) / len(nbr_r)
+                    new_ys[vi] = 0.72 * float(me.vertices[vi].co.y) + 0.28 * mean_y
+            for vi, ny_v in new_ys.items():
+                me.vertices[vi].co.y = ny_v
+                if me.shape_keys and me.shape_keys.key_blocks:
+                    me.shape_keys.key_blocks[0].data[vi].co.y = ny_v
+
+    # Translate mouth interior & eyeball domes to follow fitted rims
     mouth_shift = _mean_pos(mouth_rim_only) - before_mouth if mouth_rim_only else np.zeros(3)
     eye_l_shift = _mean_pos(eye_l_idx) - before_eye_l if eye_l_idx else np.zeros(3)
     eye_r_shift = _mean_pos(eye_r_idx) - before_eye_r if eye_r_idx else np.zeros(3)
@@ -1213,18 +1499,47 @@ def fit_face_template_to_target(
             if me.shape_keys and me.shape_keys.key_blocks:
                 me.shape_keys.key_blocks[0].data[i].co = me.vertices[i].co
 
-    # Align eyeball domes & eyelid inner walls locally to the fitted eyelid rim curvature (+0.0018m behind skin/target)
+    # Align eyelid inner wall rings per-vertex behind the fitted eyelid rim curve
     from .mouth_topology import _outer_surface_bvh_from_coords
     from .shrinkwrap import _build_combined_bvh
 
     tgt_bvh = _build_combined_bvh(target_objects)
     wall_idx = _group_vertex_indices(face_obj, VG_EYE_INNER_WALL)
-    cx_loc = float(landmarks["mouth_center"][0])
-    for i in wall_idx:
-        s_vec = Vector((eye_l_shift if me.vertices[i].co.x < cx_loc else eye_r_shift).tolist())
-        me.vertices[i].co = me.vertices[i].co + s_vec
-        if me.shape_keys and me.shape_keys.key_blocks:
-            me.shape_keys.key_blocks[0].data[i].co = me.vertices[i].co
+    raw_wall_meta = face_obj.get("lida_eye_wall_meta")
+    aligned_wall_ok = False
+    if isinstance(raw_wall_meta, str) and raw_wall_meta:
+        try:
+            wall_meta = json.loads(raw_wall_meta)
+            for s_tag, em in wall_meta.items():
+                rim_ids = em.get("rim", [])
+                walls = em.get("walls", [])
+                if not rim_ids or not walls:
+                    continue
+                ex_c_f = float(np.mean([me.vertices[ri].co.x for ri in rim_ids]))
+                ez_c_f = float(np.mean([me.vertices[ri].co.z for ri in rim_ids]))
+                for w_step, (dy_in, expand) in enumerate(((0.0010, 1.015), (0.0020, 1.030))):
+                    if w_step >= len(walls) or len(walls[w_step]) != len(rim_ids):
+                        continue
+                    for ri, wi in zip(rim_ids, walls[w_step]):
+                        r_co = me.vertices[ri].co
+                        me.vertices[wi].co = Vector((
+                            ex_c_f + (r_co.x - ex_c_f) * expand,
+                            r_co.y + dy_in,
+                            ez_c_f + (r_co.z - ez_c_f) * expand,
+                        ))
+                        if me.shape_keys and me.shape_keys.key_blocks:
+                            me.shape_keys.key_blocks[0].data[wi].co = me.vertices[wi].co
+            aligned_wall_ok = True
+        except Exception:
+            aligned_wall_ok = False
+
+    if not aligned_wall_ok:
+        cx_loc = float(landmarks["mouth_center"][0])
+        for i in wall_idx:
+            s_vec = Vector((eye_l_shift if me.vertices[i].co.x < cx_loc else eye_r_shift).tolist())
+            me.vertices[i].co = me.vertices[i].co + s_vec
+            if me.shape_keys and me.shape_keys.key_blocks:
+                me.shape_keys.key_blocks[0].data[i].co = me.vertices[i].co
 
     interior_excl = set(
         wall_idx
@@ -1247,35 +1562,50 @@ def fit_face_template_to_target(
             key_xz = (round(float(co.x) * 1e5), round(float(co.z) * 1e5))
             col_groups.setdefault(key_xz, []).append(i)
 
-        for _, pair_idx in col_groups.items():
+        col_items = sorted(col_groups.items())
+        # First pass: project front vertices onto target (+0.0015m behind skin)
+        front_map: dict[tuple[int, int], tuple[int, list[int], float]] = {}
+        for key_xz, pair_idx in col_items:
             pair_sorted = sorted(pair_idx, key=lambda idx: me.vertices[idx].co.y)
             front_i = pair_sorted[0]
             co = me.vertices[front_i].co
-            target_front_y = None
+            target_front_y = float(co.y)
             if tgt_bvh is not None:
                 h_loc, _, _, _ = tgt_bvh.ray_cast(
                     Vector((co.x, co.y - 0.03, co.z)), Vector((0.0, 1.0, 0.0)), 0.08
                 )
                 if h_loc is not None:
-                    target_front_y = float(h_loc.y) + 0.0018
-            if target_front_y is None and rim_idx:
+                    target_front_y = float(h_loc.y) + 0.0016
+            elif rim_idx:
                 nearest_r = min(
                     rim_idx,
                     key=lambda ri: (me.vertices[ri].co.x - co.x) ** 2 + (me.vertices[ri].co.z - co.z) ** 2,
                 )
-                target_front_y = float(me.vertices[nearest_r].co.y) + 0.0018
+                target_front_y = float(me.vertices[nearest_r].co.y) + 0.0016
+            front_map[key_xz] = (front_i, pair_sorted, target_front_y)
 
-            # Ensure eyeball edge vertices tucked behind outer eyelid skin stay strictly behind own_skin_bvh
+        # Second pass: smooth eyeball front Y across neighbor dome vertices for clean spherical surface
+        front_set = {vals[0] for vals in front_map.values()}
+        y_vals = {fi: vals[2] for fi, vals in ((v[0], v) for v in front_map.values())}
+        for _ in range(3):
+            y_next = dict(y_vals)
+            for fi, cur_y in y_vals.items():
+                nbrs_b = [ni for ni in edge_nbrs.get(fi, []) if ni in front_set]
+                if len(nbrs_b) >= 2:
+                    y_next[fi] = 0.55 * cur_y + 0.45 * (sum(y_vals[ni] for ni in nbrs_b) / len(nbrs_b))
+            y_vals = y_next
+
+        # Third pass: enforce strict clearance behind own outer eyelid skin & preserve dome thickness
+        for key_xz, (front_i, pair_sorted, _) in front_map.items():
+            co = me.vertices[front_i].co
+            target_front_y = y_vals[front_i]
             if own_skin_bvh is not None:
                 s_loc, _, _, _ = own_skin_bvh.ray_cast(
                     Vector((co.x, -0.10, co.z)), Vector((0.0, 1.0, 0.0)), 0.20
                 )
                 if s_loc is not None:
-                    skin_back_y = float(s_loc.y) + 0.0020
-                    target_front_y = max(target_front_y, skin_back_y) if target_front_y is not None else skin_back_y
-
-            if target_front_y is None:
-                continue
+                    skin_back_y = float(s_loc.y) + 0.0018
+                    target_front_y = max(target_front_y, skin_back_y)
 
             orig_front_y = float(me.vertices[front_i].co.y)
             me.vertices[front_i].co.y = target_front_y
@@ -1299,7 +1629,11 @@ def fit_face_template_to_target(
 
 
 __all__ = [
+    "GUIDE_COLLECTION",
     "estimate_face_landmarks",
+    "create_or_update_face_guides",
+    "apply_face_guides_to_landmarks",
+    "clear_face_guides",
     "build_parametric_anime_face",
     "fit_face_template_to_target",
 ]
