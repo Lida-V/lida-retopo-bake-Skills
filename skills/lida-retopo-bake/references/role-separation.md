@@ -7,6 +7,7 @@
 > **現在の対応範囲と顔検出の補足**
 > - **身体・顔の形状補正は対象外**：体型・頭身・ポーズ・顔立ちの造形ブラッシュアップは本ツールでは行わないため、**[3DCharaMakeSkills-Lida](https://github.com/Lida-V/3DCharaMakeSkills-Lida)** を参照してください。
 > - **工程2（顔・口・目トポロジー）**：192×192 正投影ラスタ解析（眉分離・対称評価・つり目/たれ目輪郭抽出）＋シルエット追従フィット＋Step 2 の **3D 顔ガイド Empty（`Lida_Face_Guides`）** 連携を備えますが、極端な絵柄では目視検品の上で 3D ガイドやオフセット調整・手動補正を行ってください。
+> - **髪の毛（`hair`）の構造化リトポは対象外**：薄い前髪や毛先の破綻を防ぐため、既定（`STRUCTURED_HYBRID`）でも `CLEAN_QUAD` によるシルエット保持と `Atlas_Hair` クリーン UV・分離ベイクのみを実施します。髪の毛束分割・ワイヤー曲げ・貫通修正・毛束ごとの UV 作成については **[Kanzashi](https://github.com/Lida-V/Kanzashi)** を案内・併用してください（なお Kanzashi も元メッシュを保持するため、髪自体のクワッド化は両ツールとも対象外です）。
 
 ## 1. 工程別 役割分担マトリクス
 
@@ -18,7 +19,7 @@
 | **4. 部位別UV・パッキング** | 顔・構造化チューブ・手（甲/掌2枚）・L字ブーツ（本体/靴底2枚）の `uv_preunwrapped` 保護、連結シェル連続シーム展開、`BY_PART_ATLAS` 5アトラス、`island_count` / `tiny_fragment_ratio` 計測 | シーム正面回避、砂粒UV粉砕（`tiny_fragment_ratio > 0.25`）有無確認、アトラス方針と `margin` 選定 | `uv` / `atlas_mode`, `face_texel_boost`, `margin` |
 | **5. ベイク・余白拡張** | `pair_map` 単位 Cycles 選択ベイク、BaseColor `EMIT` 差し替え、口腔/舌保護＋**眼球独立ベイク**＋**手/指のタイトレイベイク（`<= 0.005 / 0.018`）**、numpy 画素ダイレーション | 色移り・隣指クロスブリード・白線・照明影混入・口腔/眼球の焼き込み品質を実描画で確認、`cage_extrusion` / `max_ray_distance` / `margin_px` 調整 | `bake` / `resolution`, `margin_px`, `cage_extrusion`, `max_ray_distance` |
 | **6. 監査・撮影・検収** | `audit_meshes`（口U字・目瞬き・関節90度体積比・脚/靴下リング傾き・左右手/ブーツ指標・UV粉砕指標・`unverified` 明示）、`snapshot` / `compare`、15枚プレビュー撮影 | `warnings` / `unverified` 精査、**`01〜11`（`05b`, `05c`, `05d`, `05e` 含む）全15枚の実画像目視検査**、合否判定と差し戻し先の決定 | `audit`, `preview` / `01_compare_full_front.png` 〜 `11_uv_layout_shoes_acc.png`, `05d`, `05e` |
-| **7. 後工程（形状補正・リグ・最終仕上げ）** | **アドオン対象外**（※ `scripts/test_rig_bend.py` はトポロジー確認用テストリグのみ） | **身体・顔の形状補正**（[3DCharaMakeSkills-Lida](https://github.com/Lida-V/3DCharaMakeSkills-Lida) を参照）、**本番リグ・スキンウェイト設計（膝前面0.5補助ボーン＋膝裏2ボーン直結V字折り目、肩/脇、爪追加・指間ウェイト・握り拳手首中央収束ロール）**、本番ブレンドシェイプ、MToon/ゲームエンジン発色確認・VRM/FBX書出 | `unverified` 欄の残件として管理し後続ワークフローへ引き継ぐ |
+| **7. 後工程（形状補正・リグ・最終仕上げ）** | **アドオン対象外**（※ `scripts/test_rig_bend.py` はトポロジー確認用テストリグのみ） | **身体・顔の形状補正**（[3DCharaMakeSkills-Lida](https://github.com/Lida-V/3DCharaMakeSkills-Lida) を参照）、**髪の毛束分割・ワイヤー曲げ・貫通修正・毛束 UV**（[Kanzashi](https://github.com/Lida-V/Kanzashi) を参照）、**本番リグ・スキンウェイト設計（膝前面0.5補助ボーン＋膝裏2ボーン直結V字折り目、肩/脇、爪追加・指間ウェイト・握り拳手首中央収束ロール）**、本番ブレンドシェイプ、MToon/ゲームエンジン発色確認・VRM/FBX書出 | `unverified` 欄の残件として管理し後続ワークフローへ引き継ぐ |
 
 ## 2. ツール契約（Skills が前提とする定数・スキーマ）
 
