@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360">
+  <defs>
+    <style>
+      .t-title { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 16px; font-weight: bold; fill: #0f172a; }
+      .t-head { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 13px; font-weight: bold; fill: #ffffff; }
+      .t-sub { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 12px; font-weight: bold; fill: #0f172a; }
+      .t-body { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 11px; fill: #334155; }
+      .t-badge { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 11px; font-weight: bold; fill: #1e40af; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-ret" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="360" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="480" y="30" text-anchor="middle" class="t-title">全体ワークフローと役割分担（アドオン／CLI 自動化 × 同梱 Skills 検収・仕上げ）</text>
+
+  <!-- 1. Input Box -->
+  <rect x="20" y="56" width="146" height="256" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="20" y="56" width="146" height="34" rx="10" fill="#475569"/>
+  <rect x="20" y="76" width="146" height="14" fill="#475569"/>
+  <text x="93" y="78" text-anchor="middle" class="t-head">入力（原本非破壊）</text>
+  <text x="93" y="114" text-anchor="middle" class="t-sub">Tripo 等の AI生成</text>
+  <text x="93" y="132" text-anchor="middle" class="t-sub">3Dキャラクター</text>
+  <rect x="34" y="148" width="118" height="62" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="93" y="167" text-anchor="middle" class="t-body">.zip / .fbx / .glb</text>
+  <text x="93" y="183" text-anchor="middle" class="t-body">.gltf / .blend / .obj</text>
+  <text x="93" y="199" text-anchor="middle" class="t-body">※原本ファイル無改変</text>
+  <text x="93" y="236" text-anchor="middle" class="t-body">・100%三角メッシュ</text>
+  <text x="93" y="253" text-anchor="middle" class="t-body">・口穴なし / 平面目</text>
+  <text x="93" y="270" text-anchor="middle" class="t-body">・細切れUV / 関節なし</text>
+  <text x="93" y="287" text-anchor="middle" class="t-body">・手や靴の破綻</text>
+
+  <line x1="166" y1="184" x2="194" y2="184" stroke="#475569" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+  <!-- 2. Addon 6-Step Container -->
+  <rect x="198" y="56" width="490" height="256" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.8"/>
+  <rect x="198" y="56" width="490" height="34" rx="10" fill="#2563eb"/>
+  <rect x="198" y="76" width="490" height="14" fill="#2563eb"/>
+  <text x="443" y="78" text-anchor="middle" class="t-head">Blender アドオン / CLI が自動実行（6ステップ）</text>
+
+  <!-- Row 1: Steps 1-3 -->
+  <rect x="212" y="104" width="144" height="80" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="284" y="124" text-anchor="middle" class="t-badge">① 読込・7分類</text>
+  <text x="284" y="142" text-anchor="middle" class="t-body">ZIP一時展開＋pack</text>
+  <text x="284" y="158" text-anchor="middle" class="t-body">顔/髪/肌/服/靴/小物</text>
+  <text x="284" y="174" text-anchor="middle" class="t-body">目穴統合・ゴミ検出</text>
+
+  <line x1="356" y1="144" x2="369" y2="144" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="372" y="104" width="144" height="80" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="444" y="124" text-anchor="middle" class="t-badge">② 顔・目・口生成</text>
+  <text x="444" y="142" text-anchor="middle" class="t-body">100%クワッド顔</text>
+  <text x="444" y="158" text-anchor="middle" class="t-body">3重目ループ＋独立眼球</text>
+  <text x="444" y="174" text-anchor="middle" class="t-body">2段裏袋＋舌＋U字キー</text>
+
+  <line x1="516" y1="144" x2="529" y2="144" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="532" y="104" width="144" height="80" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="604" y="124" text-anchor="middle" class="t-badge">③ 非顔・関節・投影</text>
+  <text x="604" y="142" text-anchor="middle" class="t-body">PATELLA_LOOP膝</text>
+  <text x="604" y="158" text-anchor="middle" class="t-body">脇2リング縫合・5本指手</text>
+  <text x="604" y="174" text-anchor="middle" class="t-body">L字ブーツ＋保護Shrinkwrap</text>
+
+  <!-- Connector 3 -> 4 -->
+  <path d="M 604 184 L 604 198 L 284 198 L 284 212" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- Row 2: Steps 4-6 -->
+  <rect x="212" y="216" width="144" height="80" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="284" y="236" text-anchor="middle" class="t-badge">④ 部位別クリーンUV</text>
+  <text x="284" y="254" text-anchor="middle" class="t-body">BY_PART_ATLAS (5枚)</text>
+  <text x="284" y="270" text-anchor="middle" class="t-body">手2枚/ブーツ2枚保護</text>
+  <text x="284" y="286" text-anchor="middle" class="t-body">連続シーム・砂粒UV禁止</text>
+
+  <line x1="356" y1="256" x2="369" y2="256" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="372" y="216" width="144" height="80" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="444" y="236" text-anchor="middle" class="t-badge">⑤ Cycles 一括ベイク</text>
+  <text x="444" y="254" text-anchor="middle" class="t-body">BaseColor(EMIT)/N/AO</text>
+  <text x="444" y="270" text-anchor="middle" class="t-body">眼球独立/指タイト距離</text>
+  <text x="444" y="286" text-anchor="middle" class="t-body">白線対策余白ダイレーション</text>
+
+  <line x1="516" y1="256" x2="529" y2="256" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="532" y="216" width="144" height="80" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.3"/>
+  <text x="604" y="236" text-anchor="middle" class="t-badge">⑥ 監査JSON＋15枚撮影</text>
+  <text x="604" y="254" text-anchor="middle" class="t-body">幾何・UV・関節・曲げ比</text>
+  <text x="604" y="270" text-anchor="middle" class="t-body">unverified 項目の明示</text>
+  <text x="604" y="286" text-anchor="middle" class="t-body">検証用画像 15枚出力</text>
+
+  <line x1="688" y1="184" x2="716" y2="184" stroke="#475569" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+  <!-- 3. Skills Box -->
+  <rect x="720" y="56" width="220" height="256" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"/>
+  <rect x="720" y="56" width="220" height="34" rx="10" fill="#6d28d9"/>
+  <rect x="720" y="76" width="220" height="14" fill="#6d28d9"/>
+  <text x="830" y="78" text-anchor="middle" class="t-head">同梱 Skills（判断・検収・仕上げ）</text>
+
+  <rect x="734" y="104" width="192" height="58" rx="6" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="830" y="123" text-anchor="middle" class="t-sub">全15枚プレビュー目視検収</text>
+  <text x="830" y="140" text-anchor="middle" class="t-body">シルエット・開口・瞬き・色移り</text>
+  <text x="830" y="155" text-anchor="middle" class="t-body">隣指ブリード・UV・白線チェック</text>
+
+  <rect x="734" y="172" width="192" height="54" rx="6" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="830" y="191" text-anchor="middle" class="t-sub">上流パラメータ微調整</text>
+  <text x="830" y="208" text-anchor="middle" class="t-body">override_map・口オフセット・密度</text>
+  <text x="830" y="222" text-anchor="middle" class="t-body">cage_extrusion / margin_px</text>
+
+  <rect x="734" y="236" width="192" height="62" rx="6" fill="#ecfdf5" stroke="#10b981"/>
+  <text x="830" y="255" text-anchor="middle" class="t-sub">後工程の本番仕上げ</text>
+  <text x="830" y="272" text-anchor="middle" class="t-body">リグ・ウェイト（膝前補助+膝裏V字）</text>
+  <text x="830" y="288" text-anchor="middle" class="t-body">手首収束ロール・爪・表情・VRM出力</text>
+
+  <!-- Bounce-back arrow at bottom -->
+  <path d="M 830 312 L 830 338 L 443 338 L 443 316" fill="none" stroke="#b45309" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arrow-ret)"/>
+  <rect x="520" y="326" width="248" height="22" rx="4" fill="#fef3c7" stroke="#f59e0b"/>
+  <text x="644" y="341" text-anchor="middle" font-family="'Meiryo','Yu Gothic',sans-serif" font-size="11" font-weight="bold" fill="#92400e">不備があれば原因工程へ特定差し戻し</text>
+</svg>

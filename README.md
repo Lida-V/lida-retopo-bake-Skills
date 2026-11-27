@@ -1,103 +1,160 @@
 # Lida Retopo & Bake
 
-AI生成3Dキャラクターモデル（Tripo 等）を対象に、**非破壊読み込み・パーツ自動分類・目/口トポロジー統合済みアニメ顔クワッド生成・5本指100%クワッド手＆`PATELLA_LOOP` 膝/脇2リング縫合/L字ブーツ構造化ハイブリッドリトポ・保護グループ付き Shrinkwrap・部位別クリーン UV アトラス化・眼球/指分離 EMIT 一括ベイク・構造/関節監査＆15枚プレビュー撮影**を一貫して行う Blender アドオン兼ヘッドレス CLI ツールです。
+**Tripo 等の AI 生成 3D キャラクターを、原本非破壊のまま「動かせる・綺麗に塗れる・破綻しにくい」100% クワッドモデル＋クリーン UV ＋ベイク済みテクスチャへ変換する Blender アドオン／CLI ＆ 同梱 AI Skills です。**
 
-運用ナレッジや視覚検収・リグ/ウェイト引き継ぎ基準をまとめた [skills/lida-retopo-bake](skills/lida-retopo-bake/SKILL.md) も同梱しています。
+![ベイク済みモデル（実材質）とリトポ後トポロジー（クワッドワイヤー）](docs/images/01_hero_action_pose.jpg)
 
----
+- **対象環境**：Blender 4.2 以上（Blender 5.3.0 / Windows にて動作確認済み）
+- **配布ライセンス**：GPL-3.0-or-later（[LICENSE](LICENSE) / [NOTICE.md](NOTICE.md)）
+- **配布 ZIP**：[Releases (v1.0.0)](https://github.com/Lida-V/lida-retopo-bake-Skills/releases)
 
-## 主な特徴（V7・6工程パイプライン）
-
-1. **元モデル読み込み・診断 (`inspect`)**
-   - `.zip`（一時ディレクトリ展開＋テクスチャ自動 pack・即削除で原本完全非破壊）、`.fbx`、`.blend`、`.glb`/`.gltf`、`.obj` に対応。
-   - パーツを `face` / `hair` / `body_skin` / `clothes` / `shoes_socks` / `accessories` / `debris` に自動分類し、顔前面BBox内の分離パーツ（目穴の分離パッチ等）や手・ブーツ前面装飾リボンを自動分離／統合します。
-2. **顔リトポ＋目・口トポロジー生成 (`face-retopo` / `mouth-build`)**
-   - 100%クワッド（三角面0・Nゴン0・孤立辺0）のパラメトリックアニメ顔を自動構築。前面テクスチャの色サンプリングによる左右目・口線の実測検出に対応。
-   - **口トポロジー**：口角縮退ゼロの3重連続楕円ループ、顎固定U字開口（`mouth_open_aa` / `mouth_open_ou` / `mouth_smile_test`、V字亀裂なし）、**2段裏袋**（`Face_Skin` 折り返し帯＋`Mouth_Interior` 口腔壁）＋**立体ドーム舌**（`Mouth_Tongue`）。
-   - **目・眼球トポロジー**：左右それぞれの **3重同心アーモンド楕円ループ**、まぶた厚み内壁（`VG_EYE_INNER_WALL`）、**独立クワッド眼球ドーム**（`Eye_Surface`）を構築し、重調和補間による瞬き／ウインクキー（`eye_blink` / `eye_wink_l` / `eye_wink_r`）を生成します。
-3. **非顔パーツリトポ＋関節・脇縫合・全身クワッド化＋Shrinkwrap (`retopo` / `shrinkwrap`)**
-   - デフォルト `STRUCTURED_HYBRID` × 関節方式 `DIAMOND_FAN`（`HORIZONTAL_BAND` 切替可）：
-     - **脚・膝 `PATELLA_LOOP`（V7）**：16分割・厳密水平リング（傾き `0.0°`）、左右膝高の自動対称化、膝前面 **28クワッド同心楕円パテラループ**（6価ポール0）＋膝裏 `15mm` 疎グリッド＆中央折り目リング＋ふくらはぎ/太もも連続グラデーション遷移を構築。
-     - **胴体・袖の脇2リング同心ブリッジ縫合（V6）＆全身構造化**：100%クワッド胴体（腰 `DIAMOND_6_2`・ヒップ帯・裾厚み）と左右袖＋袖口カフスを **2リング同心脇ブリッジ** でシームレスに連続縫合。肘・肩の `DIAMOND_6_2` 関節および襟・ポケット等の多様体 `VOXEL_QUADRIFLOW` 化で高クワッド率を達成します。
-     - **L字ブーツ構造化 (`build_structured_boot_mesh`)**：足首筒＋ファー襟＋足首曲げ帯＋足甲〜つま先＋クワッド靴底からなる100%クワッドL字ブーツを生成（本体・靴底の2枚UV）。
-     - **5本指パラメトリック手テンプレート (`hand_template`)**：手首4輪→掌グリッド→水かきブリッジ＆斜め母指球→5本指すべて MP/PIP/DIP ダイヤ関節＋クワッド指先ドームで構成された単一多様体100%クワッド手を構築し、「手の甲・手のひら・手首キャップ」のクリーンUVと簡易握り検証キー（`hand_fist_test`）を付与。
-   - `sw_protect` / `sw_mouth_rim` / `sw_free` 制御と `FRONT_Y` / `NORMAL_HYBRID` モード付き Shrinkwrap 後、`.blend` 保存時は `Source_HighPoly` を自動非表示化してリトポ済みモデルを即確認できます。
-4. **部位別クリーン UV 展開＆パッキング (`uv`)**
-   - デフォルト `BY_PART_ATLAS`（`Atlas_Face`, `Atlas_Body`, `Atlas_Clothes`, `Atlas_Hair`, `Atlas_Shoes_Acc` の5アトラス構成）に加え、`TWO_ATLAS` / `SINGLE_ATLAS` に対応。
-   - 構造化チューブ・5本指手（甲/掌2アイランド）・L字ブーツ（本体/靴底2アイランド）・顔テンプレートのクリーンUV（`VG_UV_PREUNWRAPPED`）を破壊せず保持し、自由曲面シェルは連結シェル単位の連続シーム＋`ANGLE_BASED` で展開（`smart_project` による砂粒粉砕を廃止）。
-5. **眼球/指分離 EMIT 一括ベイク (`bake`)**
-   - Cycles CPU により `pair_map` ベースのグループ別選択ベイクを実行し、前髪から顔への色移りを防止。
-   - BaseColor は一時複製マテリアルの `EMIT` ベイクによりライティング影の焼き込みを回避。`Atlas_Face` の **眼球（`Eye_Surface`）前面タイトベイク＋裏面保護** に加え、5本指間の隣指クロスブリードを防ぐ手・指タイト距離ベイク、口腔壁・舌の保護色焼き込み、numpy 余白ダイレーションを行います。
-6. **構造/手足/関節監査 JSON＋15枚プレビューレンダリング (`audit` / `preview`)**
-   - メッシュ幾何・UV品質（`island_count` / `tiny_fragment_ratio`）・Shrinkwrap誤差・口/目/瞬きトポロジーに加え、`joint_topology.audit_joint_topology`（主要関節のループ本数・クワッド率・90度曲げ体積保持比、脚/靴下リング傾き `ring_tilt_deg_mean/max`、左右手5本指関節ループ・握り体積比、左右ブーツクワッド率）を JSON 出力。
-   - Blender EEVEE (`Standard`) で比較・ワイヤーフレーム・口開口・目周り瞬き（`05b_eye_blink_wire.png`）・関節ワイヤー（`05c_joints_wireframe.png`）・手5本指ワイヤー＆質感（`05d_hands_wireframe.png`）・足回り水平/実膝/ブーツワイヤー（`05e_feet_wireframe.png`）・UVチェッカー・部位別UVレイアウト（`07〜11`）の最大15枚を出力します。
+> **目次**：[このツールでできること](#このツールでできることbefore--after--ギャラリー) ｜ [全体の流れ（アドオン vs Skills）](#全体の流れと役割分担アドオン-vs-skills) ｜ [導入手順](#導入手順) ｜ [使い方①：Blender UI](#使い方blender-ui画面操作で-6-ステップ) ｜ [使い方②：CLI 一括実行](#使い方cliコマンドラインで一括実行) ｜ [使い方③：同梱 AI Skills](#使い方同梱-ai-skills-の活用) ｜ [よくある質問（FAQ）](#よくある質問トラブル対処ミニ-faq)
 
 ---
 
-## 動作環境
+## このツールでできること（Before / After ＆ ギャラリー）
 
-- Blender 4.2 以上（Blender 5.3.0 にて動作確認）
-- Python 3.11+ / NumPy（ZIPビルドスクリプトおよび純Pythonユニットテスト用）
+AI 生成された 3D キャラクターは見た目が整っていても、そのままでは **「すべて三角面」「口が開かない」「目が平面の絵」「数千片の砂粒 UV」「肘・膝・指に関節ループがなく曲げると潰れる」** といった問題が起きがちです。
+
+**Lida Retopo & Bake** は、元のファイルを一切変更せずに以下の変換を自動で行います。
+
+![Before / After 全身比較](docs/images/02_before_after_full.jpg)
+
+| 部位・工程 | Before（AI 生成モデルのよくある課題） | After（本ツール処理後） |
+| --- | --- | --- |
+| **顔・目・口** | 口穴なし、平面テクスチャ目、パーツ分離穴 | **100% クワッド顔**・3重目ループ＋独立眼球・2段裏袋＋舌＋顎固定 U 字開口＆瞬きキー |
+| **胴体・脇・腕** | 袖と胴体が分離し腕下げ時に隙間や食い込み | **胴体↔左右袖を脇 2 リング同心ブリッジで連続縫合**＋肩/肘 `DIAMOND_6_2` 関節 |
+| **脚・膝・ブーツ** | 関節ループなし・斜めエッジ・三角ブーツ | 16 分割厳密水平リング・左右膝高対称 **`PATELLA_LOOP` 膝**・**100% クワッド L 字ブーツ** |
+| **手・5 本指** | 指同士の癒着・関節ループ皆無・低クワッド率 | **MP/PIP/DIP 関節＋指先ドーム付き 5 本指 100% クワッド手**（甲・掌 2 枚 UV） |
+| **UV・ベイク** | 数千片の砂粒 UV・影焼き込み・色移り・白線 | **部位別 5 アトラス連続シーム UV**＋眼球/指分離 **`EMIT` ベイク**＋余白ダイレーション |
+
+<details open>
+<summary><b>各部位の仕上がり詳細ギャラリー（クリックで開閉）</b></summary>
+
+### 1. アニメ顔・U 字開口・独立眼球＋瞬き
+前面テクスチャの色サンプリングから目・口の位置を自動検出し、口角縮退ゼロの 3 重ループ・2 段裏袋（折り返し帯＋口腔壁）・立体ドーム舌・独立クワッド眼球ドームを構築します。顎先を固定したまま滑らかな U 字に開き、閉眼時にも眼球がまぶたを突き抜けません。
+
+![顔ワイヤー・U字開口・瞬きプレビュー](docs/images/03_face_mouth_eye.jpg)
+
+### 2. 胴体・脇 2 リング縫合・`PATELLA_LOOP` 膝・L 字ブーツ
+脚・靴下は厳密水平リング（傾き `0.0°`）でねじれを防ぎ、左右の平均膝高さに対称配置した **`PATELLA_LOOP` 膝**（前面 28 クワッド同心楕円パテラループ＋膝裏 `15mm` 疎グリッド＆中央折り目）を生成します。胴体と左右袖は脇 2 リング同心ブリッジで一体化し、ブーツ本体は足首〜踵〜つま先〜靴底まで 100% クワッド L 字構造へ再構築します。
+
+![胴体・脇縫合・PATELLA_LOOP膝・L字ブーツ](docs/images/04_body_joints_wire.jpg)
+
+### 3. 5 本指パラメトリック手（MP / PIP / DIP 関節）
+AI 生成で崩れやすい手パーツを検出し、親指母指球と 4 指水かきを含む単一多様体 100% クワッド手へ置き換えます。隣指への吸い付きや色移り（クロスブリード）を抑えたタイトレイベイクを行います。
+
+![5本指100%クワッド手と握り曲げ検証](docs/images/05_hands_5finger.jpg)
+
+### 4. リグ曲げ変形検証（テストリグ）
+同梱の曲げ検証スクリプト（[scripts/test_rig_bend.py](scripts/test_rig_bend.py)）により、腕下げ・肘曲げ・膝 90°/125° 屈曲時の体積保持とシルエット確認を行えます（膝前面は 0.5 補助ボーンで丸みを保ち、膝裏は補助ボーンを外した 2 ボーン直結でシャープな V 字折り目を作る運用知見を同梱 Skills へ収録しています）。
+
+![腕下げ・肘曲げ・膝90度125度曲げ検証](docs/images/06_rig_bend_verification.jpg)
+
+### 5. 部位別 5 アトラス UV とチェッカー検証
+`smart_project` による砂粒 UV 粉砕を廃止し、顔・手（甲/掌 2 枚）・L 字ブーツ（本体/靴底 2 枚）・水平チューブの事前展開 UV を保護しつつ、髪や服も連結シェル単位で連続シーム展開します。
+
+![全身UVチェッカーとAtlas_Face / Atlas_Bodyレイアウト](docs/images/07_uv_checker_and_atlas.jpg)
+
+</details>
+
+> ※ 上記画像はパイプラインによる参考出力例です。検証に使用したサンプル 3D モデル本体は本リポジトリに含まれません。
 
 ---
 
-## リポジトリ構成
+## 全体の流れと役割分担（アドオン vs Skills）
 
-```text
-.
-├── addon/lida_retopo_bake/     # Blenderアドオン本体（UIパネル / CLI / coreパイプライン）
-├── skills/lida-retopo-bake/    # AI・制作者向けの判断基準・検収手順・差し戻しSkills
-├── scripts/
-│   ├── build_addon_zip.py      # 配布用ZIPビルド＆構文・構造検証スクリプト
-│   └── test_rig_bend.py        # リトポ済みメッシュの曲げ変形検証用テストリグスクリプト
-├── tests/                      # 純Pythonユニットテスト / CLI安全ガードテスト / E2Eテスト
-├── LICENSE                     # GPL-3.0-or-later
-└── NOTICE.md                   # 出典・ライセンス表記
-```
+**「定量・幾何・再現可能な自動処理はアドオン／CLI、モデル個体差の解釈・視覚検収・本番リグ／ウェイト仕上げは Skills」** に明確に分担しています。
+
+![全体ワークフローと役割分担図](docs/images/fig_workflow.svg)
+
+| 工程 | アドオン／CLI が自動で行うこと | Skills（人・AI）が判断・調整すること |
+| --- | --- | --- |
+| **1. 読込・分類** | ZIP/FBX/GLB/BLEND/OBJ の非破壊読込、7 カテゴリ自動分類、目穴統合、手/ブーツリボン分離 | 誤分類や誤 `debris` の救済、`override_map` 指定 |
+| **2. 顔・目・口** | 色実測＋幾何ランドマーク検出、100% クワッド顔＋眼球＋2段裏袋＋舌＋テストキー生成 | 描かれた目・口線との微調整、V 字亀裂・瞬き貫通の視覚確認 |
+| **3. 体・関節・投影** | `PATELLA_LOOP` 膝・脇 2 リング縫合・5 本指手・L 字ブーツ・`DIAMOND_6_2`・保護 Shrinkwrap | 複雑装飾リボンや髪/小物のモード選定、スパイク・保護範囲微調整 |
+| **4. クリーン UV** | 事前展開 UV 保護、連結シェル連続シーム展開、`BY_PART_ATLAS` 5 枚パッキング | シームの正面回避、砂粒 UV 粉砕の有無、余白 `margin` 調整 |
+| **5. ベイク** | `pair_map` 別 Cycles `EMIT` BaseColor / Normal / AO ベイク、眼球/指分離・余白拡張 | 色移り・隣指ブリード・白線の目視確認、レイ距離微調整 |
+| **6. 監査・撮影** | 構造/UV/口/目/関節/手足監査 JSON ＋ 最大 15 枚プレビュー撮影 | **全 15 枚の実画像目視検収**、不合格時の原因工程への差し戻し |
+| **7. 後工程（本番）** | **対象外**（※ `test_rig_bend.py` は検証用テストリグのみ） | **本番リグ＆ウェイト（膝前面補助ボーン＋膝裏 V 字、肩/脇、手首収束ロール）・爪・本番表情・MToon/VRM 書出** |
 
 ---
 
-## アドオンのビルドと導入手順
+## 導入手順
 
-### 方法A：GitHub Releases から導入（推奨）
+### 方法 A：GitHub Releases から導入（おすすめ）
 
-1. 本リポジトリの [Releases](https://github.com/Lida-V/lida-retopo-bake-Skills/releases) から `lida_retopo_bake-1.0.0.zip` をダウンロードします（必要に応じて `.sha256` で整合性確認）。
-2. Blender へのインストール手順（下記）へ進みます。
+1. [Releases ページ](https://github.com/Lida-V/lida-retopo-bake-Skills/releases) から **`lida_retopo_bake-1.0.0.zip`** をダウンロードします（必要に応じて `.sha256` で整合性を確認できます）。
+2. 下の「Blender へインストール」の手順へ進みます。
 
-### 方法B：ソースから ZIP をビルドして導入
+### 方法 B：ソースコードから ZIP をビルドして導入
 
 ```bash
+git clone https://github.com/Lida-V/lida-retopo-bake-Skills.git
+cd lida-retopo-bake-Skills
 python scripts/build_addon_zip.py
 ```
 
-`dist/lida_retopo_bake-1.0.0.zip`（16ファイル構成）が生成され、ZIP構造と Python 構文が自動検証されます。
+`dist/lida_retopo_bake-1.0.0.zip`（16 ファイル構成）が生成され、ZIP 構造と Python 構文が自動検証されます。
 
-### Blender へのインストール
+### Blender へインストール
 
-1. Blender を起動し、**編集 > プリファレンス > アドオン** を開きます。
+1. Blender（4.2 以上、5.3.0 動作確認済み）を起動し、**編集 > プリファレンス > アドオン** を開きます。
 2. 右上のメニュー（または「ディスクからインストール」）から `lida_retopo_bake-1.0.0.zip` を選択します。
 3. **Mesh: Lida Retopo & Bake** にチェックを入れて有効化します。
-4. 3D ビューポートのサイドバー（`N` キー）→ **Lida Retopo** タブに 6 工程の操作パネルが表示されます。
-   - ステップ2には **開口テストプレビュー（`mouth_open_aa` 等）** と **目周り・瞬きプレビュースライダー（`eye_blink` 等）** があり、3Dビュー上で即座に変形確認できます。
-   - ステップ3には **`STRUCTURED_HYBRID` 非顔リトポモード**（`PATELLA_LOOP` 膝・脇2リング縫合・L字ブーツ・5本指手テンプレート）と **関節・手足トポロジー監査ボタン** があります。
-   - ステップ4には **`BY_PART_ATLAS` 部位別5アトラス** と **UVチェッカー切替** があります。
-   - 実行結果の最新 JSON レポートは Blender テキストエディタ内の `lida_retopo_bake_report` テキストブロックへ自動記録されます。
-   - 全オペレータは `UNDO` に対応しており、元メッシュ（`Source_HighPoly` コレクション）は非破壊で保持されます。
+4. 3D ビューポートの右サイドバー（`N` キー）に **Lida Retopo** タブが表示されます。
 
 ---
 
-## CLI 実行例（バックグラウンド実行）
+## 使い方①：Blender UI（画面操作で 6 ステップ）
 
-Blender のバックグラウンド実行で各工程または一気通貫パイプラインを実行できます。  
-（※ Windows 等で `blender` に PATH が通っていない場合は、`blender` の部分を環境に合わせた実行ファイルのフルパスへ置き換えてください）
+サイドバーの **Lida Retopo** タブを開き、上から順番にボタンを押すだけで完了します。全操作は `Ctrl+Z`（`UNDO`）に対応しており、元メッシュは `Source_HighPoly` コレクションに保護されます。
 
-### フルパイプライン一括実行 (`pipeline`)
+![Blender UI パネル 6ステップ構造図](docs/images/fig_ui_panel.svg)
+
+| ステップ | 操作・おすすめ設定 | 確認ポイント（その場でチェックできる機能） |
+| --- | --- | --- |
+| **1. 元モデル読込・診断** | `元モデルファイル` に `.zip`/`.fbx`/`.glb` 等を指定して **「1. 元モデル読込・診断」** をクリック（※ 既に開いているシーン対象も可） | `lida_retopo_bake_report`（テキストエディタ）で 7 カテゴリ分類を確認。漏れたパーツは `手動分類上書き(JSON)`（例 `{"part_12": "hair"}`）で修正可 |
+| **2. 顔リトポ＋口生成** | 既定設定のまま **「2. 顔リトポ＋口生成」** をクリック | 下部の **「開口テストプレビュー」**（`mouth_open_aa` / `ou` / `smile`）と **「瞬きプレビュー」**（`eye_blink` / `wink`）スライダーを動かし、目・口位置ズレがあれば `口オフセット(XYZ)` や `口幅倍率` で再調整 |
+| **3. 非顔リトポ＋Shrinkwrap** | `非顔リトポ方式 = Structured Hybrid (推奨)`、`関節トポロジー方式 = ダイヤ/ファン展開 (推奨)` で **「3. 非顔リトポ＋Shrinkwrap」** をクリック | 完了時に `Source_HighPoly` が自動非表示になり、リトポ結果が見やすくなります。**「関節・手足トポロジー監査」** ボタンで脚水平傾き・手・ブーツ指標を確認可 |
+| **4. クリーンUV展開・パッキング** | `アトラス構成 = 部位別5アトラス (推奨)` で **「4. クリーンUV展開・パッキング」** をクリック | 横の **「チェッカー」** ボタンを ON/OFF すると、全身の UV 歪みや反転がないかを 3D ビュー上で即座に目視チェックできます |
+| **5. 一括ベイク実行** | `ベイク解像度 = 2048 x 2048`、`BaseColor (EMIT)` / `Normal` / `AO` を ON、`ベイク出力先` を指定して **「5. 一括ベイク実行」** をクリック | 余白ダイレーション `16 px`（標準）で境界白線を防止。出力先フォルダに 5 アトラス分の PNG テクスチャが生成されます |
+| **6. 監査JSON＋プレビュー出力** | `監査JSON保存先` と `プレビュー出力先` を指定して **「6. 監査JSON＋15枚プレビュー出力」** をクリック | 最大 15 枚の検収画像（`01〜11`, `05b〜05e`）が出力されます。詳細 JSON は Blender テキストエディタ内 `lida_retopo_bake_report` からも閲覧可能 |
+
+---
+
+## 使い方②：CLI（コマンドラインで一括実行）
+
+大量のモデルを一気に処理したい場合や自動化パイプラインに組み込む場合は、Blender のバックグラウンドモードから全工程を一括実行できます。  
+（※ Windows 等で `blender` に PATH が通っていない場合は、`blender` を環境に合わせた実行ファイルパスへ置き換えてください）
+
+### 一気通貫フルパイプライン（コピペ用）
 
 ```bash
-blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python addon/lida_retopo_bake/cli.py -- pipeline --input model.zip --output-dir output_demo --report output_demo/pipeline_report.json --resolution 2048 --atlas-mode BY_PART_ATLAS --non-face-mode STRUCTURED_HYBRID --joint-style DIAMOND_FAN --force
+blender --background --factory-startup --disable-autoexec --python-exit-code 1 \
+  --python addon/lida_retopo_bake/cli.py -- pipeline \
+  --input model.zip \
+  --output-dir output_demo \
+  --report output_demo/pipeline_report.json \
+  --resolution 2048 \
+  --atlas-mode BY_PART_ATLAS \
+  --non-face-mode STRUCTURED_HYBRID \
+  --joint-style DIAMOND_FAN \
+  --force
 ```
 
-### 個別サブコマンド例
+実行後、`output_demo/` に以下が一式生成されます：
+
+```text
+output_demo/
+├── retopo_baked.blend          # Source_HighPoly を非表示にしたリトポ・ベイク済みシーン
+├── pipeline_report.json        # 全工程の構造・UV・関節・手足監査レポート
+├── textures/                   # Atlas_{Face,Body,Clothes,Hair,Shoes_Acc}_{BaseColor,Normal,AO}.png
+└── preview/                    # 01〜11, 05b, 05c, 05d, 05e の最大 15 枚検収画像
+```
+
+<details>
+<summary><b>個別 9 サブコマンド例・安全ガード・終了コードを見る</b></summary>
 
 ```bash
 # 1. 元モデルの読み込みとパーツ診断（原本非破壊）
@@ -129,22 +186,93 @@ blender --background --factory-startup --disable-autoexec --python-exit-code 1 -
 ```
 
 ### CLI 安全ガード・終了コード
-
 - **入力ファイル上書き拒否**：`--output-blend` や `--report` に `--input` と同一パスを指定した場合は拒否します。
-- **既存ファイル/ディレクトリ保護**：既存の出力ファイル・出力ディレクトリへの書き込みは `--force` 無しで拒否します。
-- **終了コード**：
-  - `0`：正常終了
-  - `1`：入力エラー・ファイルI/Oエラー・実行エラー
-  - `2`：監査警告（`warning` / `error` 所見あり）またはコマンドライン引数不正
-- エラー発生時も、`--report` が有効であればエラー詳細を JSON 出力し、標準エラー出力にも出力します。
+- **既存ファイル／ディレクトリ保護**：既存の出力先への書き込みは `--force` 無しで拒否します。
+- **終了コード**：`0`（正常終了）／ `1`（入力・I/O・実行エラー）／ `2`（監査 `warning`/`error` または引数不正）。
+
+</details>
 
 ---
 
-## テストの実行
+## 使い方③：同梱 AI Skills の活用
+
+本リポジトリには、Claude Code / Codex / Antigravity / Cursor などの AI コーディングエージェントや制作者向けの運用ガイド [skills/lida-retopo-bake/SKILL.md](skills/lida-retopo-bake/SKILL.md) が同梱されています。
+
+### 使い方の例
+1. お使いのツールの Skills フォルダへ [skills/lida-retopo-bake/](skills/lida-retopo-bake) を配置（またはリポジトリを開いた状態で参照）。
+2. AI へ次のように指示するだけで、実行・15 枚画像検収・原因別の差し戻し判断・リグ指針の確認まで一貫して行えます：
+   > 「`skills/lida-retopo-bake/SKILL.md` に従って、`model.zip` をリトポ・ベイクし、出力された 15 枚のプレビュー画像を視覚検収して修正要否を判定してください。」
+
+### リグ曲げテスト（`scripts/test_rig_bend.py`）の実行例
+リトポ済み `.blend` に対してテストアーマチュアを組み、90°/125° 屈曲や握り拳の変形をレンダリング検証できます：
+
+```bash
+blender --background --factory-startup --disable-autoexec --python-exit-code 1 \
+  --python scripts/test_rig_bend.py -- \
+  --input output_demo/retopo_baked.blend \
+  --output-dir output_demo/rig_test
+```
+
+### 同梱リファレンス一覧
+
+| 確認したい内容 | 参照ドキュメント |
+| --- | --- |
+| アドオンと Skills の役割分担、差し戻しプロトコル | [role-separation.md](skills/lida-retopo-bake/references/role-separation.md) |
+| AI 生成特有の破綻（右目穴・ゴミ片・単面）と分類方針 | [part-grouping-retopo.md](skills/lida-retopo-bake/references/part-grouping-retopo.md) |
+| 縮退ゼロ口・2 段裏袋・顎固定 U 字開口の基準 | [mouth-topology-guide.md](skills/lida-retopo-bake/references/mouth-topology-guide.md) |
+| 目周り・独立眼球・`PATELLA_LOOP` 膝・脇縫合・5 本指手・膝/手リグ指針 | [eye-and-joint-topology.md](skills/lida-retopo-bake/references/eye-and-joint-topology.md) |
+| スパイク飛び・前髪吸い付き等 Shrinkwrap 対処 | [shrinkwrap-troubleshooting.md](skills/lida-retopo-bake/references/shrinkwrap-troubleshooting.md) |
+| 5 アトラス UV・砂粒 UV 禁止・EMIT/眼球独立/手タイトベイク・白線対策 | [uv-bake-quality.md](skills/lida-retopo-bake/references/uv-bake-quality.md) |
+| 全 15 枚プレビュー画像の合否基準と差し戻し先表 | [visual-review-checklist.md](skills/lida-retopo-bake/references/visual-review-checklist.md) |
+
+---
+
+## よくある質問・トラブル対処（ミニ FAQ）
+
+<details>
+<summary><b>Q. リトポ完了後に元のメッシュと重なって二重に表示されます</b></summary>
+
+Step 3 完了後や CLI `pipeline` 完了時には `Source_HighPoly` コレクションを自動で非表示にします。個別コマンドや手動編集で重なっている場合は、アウトライナーで `Source_HighPoly` の目玉アイコン（ビューポート表示）とカメラアイコン（レンダー）を OFF にして `Retopo_Candidate` のみ表示してください。
+</details>
+
+<details>
+<summary><b>Q. 前髪の暗い色が額や頬にベイク移りしてしまいました</b></summary>
+
+通常は `pair_map` により部位グループ別ベイクを行って防いでいますが、元モデルで前髪の一部が `face` に誤分類されていると色移りします。Step 1 の診断レポートを確認し、`part_overrides_json` で該当パーツを `"hair"` へ移してから再実行してください（詳細：[part-grouping-retopo.md](skills/lida-retopo-bake/references/part-grouping-retopo.md)）。
+</details>
+
+<details>
+<summary><b>Q. 描かれた目や口の位置とトポロジーが少しズレています</b></summary>
+
+前髪影などを誤検出した場合にズレることがあります。Step 2 の `口オフセット(XYZ)` と `口幅倍率` を調整して **「2. 顔リトポ＋口生成」** を再実行し、`開口テストプレビュー` スライダーで確認してください（詳細：[mouth-topology-guide.md](skills/lida-retopo-bake/references/mouth-topology-guide.md)）。
+</details>
+
+<details>
+<summary><b>Q. テクスチャの UV 継ぎ目に細い白線や黒線が出ます</b></summary>
+
+Step 5 の `余白ダイレーション(px)` を `16` → `24〜32` に増やし、必要に応じて Step 4 の `UVマージン` を少し広げて再ベイクしてください（詳細：[uv-bake-quality.md](skills/lida-retopo-bake/references/uv-bake-quality.md)）。
+</details>
+
+---
+
+## リポジトリ構成・テスト実行
+
+```text
+.
+├── addon/lida_retopo_bake/     # Blenderアドオン本体（UIパネル / CLI / coreパイプライン）
+├── docs/images/                # README 用の紹介画像・ワークフロー/UI図解
+├── skills/lida-retopo-bake/    # AI・制作者向けの判断基準・検収手順・差し戻しSkills
+├── scripts/
+│   ├── build_addon_zip.py      # 配布用ZIPビルド＆構文・構造検証スクリプト
+│   └── test_rig_bend.py        # リトポ済みメッシュの曲げ変形検証用テストリグスクリプト
+├── tests/                      # 純Pythonユニットテスト / CLI安全ガードテスト / E2Eテスト
+├── LICENSE                     # GPL-3.0-or-later
+└── NOTICE.md                   # 出典・ライセンス表記
+```
 
 ```bash
 # 純Python単体テスト（Blender不要）
-python -m unittest tests.test_math_utils -v
+python -m unittest discover -s tests -p "test_math_utils.py" -v
 
 # Blender連携テストを含む全テスト（BLENDER_EXE / LIDA_SAMPLE_ZIP は任意で指定）
 BLENDER_EXE=/path/to/blender LIDA_SAMPLE_ZIP=/path/to/model.zip \
@@ -152,19 +280,7 @@ BLENDER_EXE=/path/to/blender LIDA_SAMPLE_ZIP=/path/to/model.zip \
 ```
 
 - `BLENDER_EXE` 未指定時は PATH 上の `blender` を探索します（見つからない場合は Blender 依存テストが自動スキップされます）。
-- `LIDA_SAMPLE_ZIP` 未指定時はリポジトリ直下の `tripo_convert_*.zip` を探索します（原本モデルはリポジトリに含まれないため、存在しない環境ではフルE2Eパイプラインテストが自動スキップされます）。
-
----
-
-## 同梱 Skills との役割分担
-
-本リポジトリには運用ナレッジ・判断基準をまとめた [skills/lida-retopo-bake/SKILL.md](skills/lida-retopo-bake/SKILL.md) を同梱しています。
-
-- **アドオン／CLI 側（自動化）**：ZIP/FBX非破壊読込、BBox・空間パーツ分類、完全クワッド顔（目3重ループ・独立眼球ドーム・2段裏袋＋立体舌）生成、水平脚・`PATELLA_LOOP` 膝（左右高さ対称・前面同心楕円・膝裏疎グリッド＆中央折り目）・胴体＋袖の脇2リング縫合・L字ブーツ・5本指クワッド手テンプレート＋自由曲面リトポ、保護グループ付きShrinkwrap、部位別5アトラスUV展開・パッキング、眼球/指分離EMITベイク＋余白ダイレーション、構造/関節/手足監査JSON・15枚検収画像出力。
-- **Skills 側（判断・視覚検収・後工程仕上げ）**：
-  - 上流例外判断：自動分類の例外判定（目穴分離パーツ統合・髪飾りの境界判定）、適正リトポ密度や `cage_extrusion` 等の調整、描かれた目・口線の位置・幅・厚み解釈、UVシームの目立たない配置判断。
-  - 視覚検収：**実画像 `01〜11`（`05b`, `05c`, `05d`, `05e` 含む）を用いた視覚レビュー合否判定**と原因工程への差し戻し。
-  - 後工程の本番仕上げ（アドオン自動化範囲外）：**本番リグ・スキンウェイト設計**（V7.2 検証知見に基づく **膝前面のみ 0.5 補助ボーン＋膝裏は補助ボーンを外した 2 ボーン直結 V 字折り目**、肩/脇、握り拳手首中央収束ロール、指間ウェイト）、爪の追加、複雑装飾リボンの仕上げ、本番ブレンドシェイプ、MToon/ゲームエンジン発色確認・VRM/FBX 書出検証。
+- `LIDA_SAMPLE_ZIP` 未指定時はリポジトリ直下の `tripo_convert_*.zip` を探索します（原本モデルはリポジトリに含まれないため、存在しない環境ではフル E2E パイプラインテストが自動スキップされます）。
 
 ---
 
@@ -178,6 +294,6 @@ BLENDER_EXE=/path/to/blender LIDA_SAMPLE_ZIP=/path/to/model.zip \
 - 出典: 3DCharaMakeSkills-Lida
 - 作者: Lida
 - URL: https://github.com/Lida-V/3DCharaMakeSkills-Lida
-- 変更内容: Lida 氏の「3DCharaMakeSkills-Lida」に記載された AI 生成3Dモデルの診断、目・口トポロジー・重調和補間開口/瞬きキー設計、手・関節トポロジー、保護グループ付き Shrinkwrap、グループ別 EMIT ベイク、監査/スナップショット分離、および視覚レビュー手順を参考に、Blender アドオン・CLI ツール・新規 Skills として独自実装・再構成しました（参照モデル r35 本体は含まれません）。
+- 変更内容: Lida 氏の「3DCharaMakeSkills-Lida」に記載された AI 生成 3D モデルの診断、目・口トポロジー・重調和補間開口/瞬きキー設計、手・関節トポロジー、保護グループ付き Shrinkwrap、グループ別 EMIT ベイク、監査/スナップショット分離、および視覚レビュー手順を参考に、Blender アドオン・CLI ツール・新規 Skills として独自実装・再構成しました（参照モデル r35 本体は含まれません）。
 
 詳細は [NOTICE.md](NOTICE.md) をご確認ください。

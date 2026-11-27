@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" width="960" height="460">
+  <defs>
+    <style>
+      .t-title { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 16px; font-weight: bold; fill: #0f172a; }
+      .t-panel { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 12px; font-weight: bold; fill: #f8fafc; }
+      .t-btn { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 11px; font-weight: bold; fill: #ffffff; }
+      .t-pnote { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 10px; fill: #cbd5e1; }
+      .t-rhead { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 12px; font-weight: bold; fill: #1e3a8a; }
+      .t-rbody { font-family: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', sans-serif; font-size: 11px; fill: #334155; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="460" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="480" y="30" text-anchor="middle" class="t-title">Blender UI パネル構成（3Dビューポート右サイドバー［Nキー］→ Lida Retopo タブ）</text>
+
+  <!-- Left: Mock Blender Dark N-Panel -->
+  <rect x="24" y="48" width="330" height="394" rx="10" fill="#23272e" stroke="#475569" stroke-width="1.5"/>
+  <rect x="24" y="48" width="330" height="30" rx="10" fill="#181b20"/>
+  <rect x="24" y="64" width="330" height="14" fill="#181b20"/>
+  <text x="40" y="68" class="t-panel">Lida Retopo &amp; Bake（上から順に実行）</text>
+
+  <!-- Step boxes inside mock panel -->
+  <!-- Step 1 -->
+  <rect x="36" y="88" width="306" height="48" rx="6" fill="#2d333d" stroke="#4b5563"/>
+  <rect x="44" y="96" width="198" height="22" rx="4" fill="#2563eb"/>
+  <text x="143" y="111" text-anchor="middle" class="t-btn">1. 元モデル読込・診断</text>
+  <text x="252" y="111" class="t-pnote">ZIP/FBX/GLB対応</text>
+  <text x="46" y="130" class="t-pnote">入力パス / ゴミ片閾値 / 手動分類上書き(JSON)</text>
+
+  <!-- Step 2 -->
+  <rect x="36" y="144" width="306" height="58" rx="6" fill="#2d333d" stroke="#4b5563"/>
+  <rect x="44" y="152" width="198" height="22" rx="4" fill="#2563eb"/>
+  <text x="143" y="167" text-anchor="middle" class="t-btn">2. 顔リトポ＋口生成</text>
+  <text x="252" y="167" class="t-pnote">眼球/舌生成可</text>
+  <text x="46" y="190" class="t-pnote">スライダー：開口プレビュー(aa/ou/smile) &amp; 瞬き・ウインク</text>
+
+  <!-- Step 3 -->
+  <rect x="36" y="210" width="306" height="56" rx="6" fill="#2d333d" stroke="#4b5563"/>
+  <rect x="44" y="218" width="198" height="22" rx="4" fill="#2563eb"/>
+  <text x="143" y="233" text-anchor="middle" class="t-btn">3. 非顔リトポ＋Shrinkwrap</text>
+  <rect x="248" y="218" width="86" height="22" rx="4" fill="#475569"/>
+  <text x="291" y="233" text-anchor="middle" class="t-btn">関節監査</text>
+  <text x="46" y="256" class="t-pnote">方式: STRUCTURED_HYBRID / DIAMOND_FAN / 保護設定</text>
+
+  <!-- Step 4 -->
+  <rect x="36" y="274" width="306" height="48" rx="6" fill="#2d333d" stroke="#4b5563"/>
+  <rect x="44" y="282" width="212" height="22" rx="4" fill="#2563eb"/>
+  <text x="150" y="297" text-anchor="middle" class="t-btn">4. クリーンUV展開・パッキング</text>
+  <rect x="262" y="282" width="72" height="22" rx="4" fill="#0f766e"/>
+  <text x="298" y="297" text-anchor="middle" class="t-btn">チェッカー</text>
+  <text x="46" y="316" class="t-pnote">構成: BY_PART_ATLAS (5枚) / 余白 / 顔テクセル倍率</text>
+
+  <!-- Step 5 -->
+  <rect x="36" y="330" width="306" height="48" rx="6" fill="#2d333d" stroke="#4b5563"/>
+  <rect x="44" y="338" width="198" height="22" rx="4" fill="#2563eb"/>
+  <text x="143" y="353" text-anchor="middle" class="t-btn">5. 一括ベイク実行</text>
+  <text x="252" y="353" class="t-pnote">Cycles CPU</text>
+  <text x="46" y="372" class="t-pnote">解像度(2048推奨) / BaseColor(EMIT)・Normal・AO / ダイレーション</text>
+
+  <!-- Step 6 -->
+  <rect x="36" y="386" width="306" height="48" rx="6" fill="#2d333d" stroke="#4b5563"/>
+  <rect x="44" y="394" width="236" height="22" rx="4" fill="#2563eb"/>
+  <text x="162" y="409" text-anchor="middle" class="t-btn">6. 監査JSON＋15枚プレビュー出力</text>
+  <text x="288" y="409" class="t-pnote">EEVEE</text>
+  <text x="46" y="428" class="t-pnote">レポート保存先 Text &gt; lida_retopo_bake_report</text>
+
+  <!-- Right: Explanations aligned with each step -->
+  <line x1="354" y1="112" x2="394" y2="112" stroke="#3b82f6" stroke-width="1.8" marker-end="url(#arr)"/>
+  <rect x="400" y="88" width="536" height="48" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="414" y="107" class="t-rhead">Step 1：原本を傷つけず読み込み、7つの部位へ自動分類</text>
+  <text x="414" y="125" class="t-rbody">ZIP/FBX等を Source_HighPoly へ非破壊配置。右目パッチ統合・ゴミ片検出・分類上書きにも対応。</text>
+
+  <line x1="354" y1="173" x2="394" y2="173" stroke="#3b82f6" stroke-width="1.8" marker-end="url(#arr)"/>
+  <rect x="400" y="144" width="536" height="58" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="414" y="164" class="t-rhead">Step 2：絵柄から目・口を検出して100%クワッド顔を構築</text>
+  <text x="414" y="182" class="t-rbody">3重目ループ＋独立眼球、縮退ゼロ口＋2段裏袋＋舌を生成。</text>
+  <text x="414" y="196" class="t-rbody">実行後、パネル内のスライダーで開口（あ/お/笑顔）と瞬きを 3D ビューで即確認できます。</text>
+
+  <line x1="354" y1="238" x2="394" y2="238" stroke="#3b82f6" stroke-width="1.8" marker-end="url(#arr)"/>
+  <rect x="400" y="210" width="536" height="56" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="414" y="229" class="t-rhead">Step 3：関節構造化（膝PATELLA・脇縫合・5本指手・L字ブーツ）＋投影</text>
+  <text x="414" y="246" class="t-rbody">口裏袋等を保護しつつハイポリ形状へ密着。完了時に Source_HighPoly を自動で非表示にします。</text>
+  <text x="414" y="260" class="t-rbody">「関節・手足トポロジー監査」ボタンでリング傾きや関節ループ数も単体確認できます。</text>
+
+  <line x1="354" y1="298" x2="394" y2="298" stroke="#3b82f6" stroke-width="1.8" marker-end="url(#arr)"/>
+  <rect x="400" y="274" width="536" height="48" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="414" y="293" class="t-rhead">Step 4：砂粒粉砕を防ぎ、部位別5アトラスへ綺麗に展開・配置</text>
+  <text x="414" y="311" class="t-rbody">顔・脚・手・ブーツの整ったUVを保護しつつ展開。「チェッカー」ボタンで歪み・反転を目視確認。</text>
+
+  <line x1="354" y1="354" x2="394" y2="354" stroke="#3b82f6" stroke-width="1.8" marker-end="url(#arr)"/>
+  <rect x="400" y="330" width="536" height="48" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="414" y="349" class="t-rhead">Step 5：影の入らない EMIT ベイクで BaseColor / Normal / AO を一括出力</text>
+  <text x="414" y="367" class="t-rbody">前髪→顔の色移りや隣指クロスブリードを防止し、白線防止の余白ダイレーションも自動適用。</text>
+
+  <line x1="354" y1="410" x2="394" y2="410" stroke="#3b82f6" stroke-width="1.8" marker-end="url(#arr)"/>
+  <rect x="400" y="386" width="536" height="48" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="414" y="405" class="t-rhead">Step 6：定量監査 JSON と検収用プレビュー画像 15 枚を書き出し</text>
+  <text x="414" y="423" class="t-rbody">01〜11 ＋ 05b〜05e の全15枚を自動撮影。Blender テキストエディタ内にも監査結果を出力。</text>
+</svg>
