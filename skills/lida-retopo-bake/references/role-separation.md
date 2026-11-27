@@ -4,17 +4,21 @@
 
 「ツールが正常終了（終了コード `0`）した＝完成」ではありません。ツールは定量・幾何・再現可能な定型処理を高速かつ非破壊に実行し、Skills は文脈判断・造形解釈・本番リグ／スキンウェイト・爪／装飾の仕上げ判断・最終の視覚合否を担います。
 
+> **現在の対応範囲と未完成領域**
+> - **身体・顔の形状補正は対象外**：体型・頭身・ポーズ・顔立ちの造形ブラッシュアップは本ツールでは行わないため、**[3DCharaMakeSkills-Lida](https://github.com/Lida-V/3DCharaMakeSkills-Lida)** を参照してください。
+> - **工程2（顔・口・目トポロジー）は未完成（精度改善中）**：現在の自動検出・フィットはキャラクターの絵柄や顔バランス差により位置ズレ・表面凹凸が出ることがあるため、必ず目視検品の上でオフセット調整や手動補正で補ってください。
+
 ## 1. 工程別 役割分担マトリクス
 
 | 工程 | ツール／アドオンの自動担当 | Skills（人・AI）の判断担当 | 主な入出力・設定境界 |
 | --- | --- | --- | --- |
 | **1. 読込・診断・分類** | ZIP/FBX/BLEND/GLB/OBJ の一時展開読込、画像 pack、`CATEGORIES` 7分類、顔前面分離統合、手パーツ・ブーツ前面リボン分離、`debris` 検出 | 右目分離やまつ毛・髪飾り・ブーツリボンの境界確認、必要な小物の誤 `debris` 救済、`override_map` 作成 | `inspect` / `classify_parts(..., override_map, debris_max_verts)` |
-| **2. 顔・口・目トポロジー** | 幾何＋前面画像色サンプリングのランドマーク推定、縮退ゼロ顔・口（2段裏袋＋舌）＆目（3重ループ＋内壁＋独立眼球）生成、U字開口＆瞬きキー生成 | 描かれた口線/瞳位置とのズレ確認、口半幅・口角・眼球位置の補正、U字開口のV字亀裂有無と瞬き非貫通の視覚検品 | `face-retopo`, `mouth-build` / `landmarks`, `eye_rings`, `add_eyeballs`, `mouth_segments`, `cavity_depth` |
+| **2. 顔・口・目トポロジー（※未完成）** | 幾何＋前面画像色サンプリングのランドマーク推定、縮退ゼロ顔・口（2段裏袋＋舌）＆目（3重ループ＋内壁＋独立眼球）生成、U字開口＆瞬きキー生成 | 描かれた口線/瞳位置とのズレ確認、口半幅・口角・眼球位置の補正および手動トポロジー修正、U字開口のV字亀裂有無と瞬き非貫通の視覚検品 | `face-retopo`, `mouth-build` / `landmarks`, `eye_rings`, `add_eyeballs`, `mouth_segments`, `cavity_depth` |
 | **3. 非顔・関節・脇縫合・投影** | `STRUCTURED_HYBRID`（脚・膝 `PATELLA_LOOP`：16分割厳密水平リング・左右膝高対称・前面28クワッド同心楕円＆膝裏15mm疎グリッド＋中央折り目、胴体↔袖の脇2リング同心ブリッジ縫合、肘/肩/腰/5本指 `DIAMOND_6_2`、L字ブーツ100%クワッド化、5本指100%クワッド手 `hand_template`、他シェル保持 `CLEAN_QUAD`）、`FRONT_Y`/保護 Shrinkwrap | 部位別モード選定、**複雑装飾リボン（ブーツ前面リボン等）の仕上がり判定**、スパイク/吸い付き調整 | `retopo`, `shrinkwrap` / `non_face_mode`, `joint_style`, `mode="FRONT_Y"`, `detect_knee_fraction`, `build_structured_boot_mesh`, `hand_template` |
 | **4. 部位別UV・パッキング** | 顔・構造化チューブ・手（甲/掌2枚）・L字ブーツ（本体/靴底2枚）の `uv_preunwrapped` 保護、連結シェル連続シーム展開、`BY_PART_ATLAS` 5アトラス、`island_count` / `tiny_fragment_ratio` 計測 | シーム正面回避、砂粒UV粉砕（`tiny_fragment_ratio > 0.25`）有無確認、アトラス方針と `margin` 選定 | `uv` / `atlas_mode`, `face_texel_boost`, `margin` |
 | **5. ベイク・余白拡張** | `pair_map` 単位 Cycles 選択ベイク、BaseColor `EMIT` 差し替え、口腔/舌保護＋**眼球独立ベイク**＋**手/指のタイトレイベイク（`<= 0.005 / 0.018`）**、numpy 画素ダイレーション | 色移り・隣指クロスブリード・白線・照明影混入・口腔/眼球の焼き込み品質を実描画で確認、`cage_extrusion` / `max_ray_distance` / `margin_px` 調整 | `bake` / `resolution`, `margin_px`, `cage_extrusion`, `max_ray_distance` |
 | **6. 監査・撮影・検収** | `audit_meshes`（口U字・目瞬き・関節90度体積比・脚/靴下リング傾き・左右手/ブーツ指標・UV粉砕指標・`unverified` 明示）、`snapshot` / `compare`、15枚プレビュー撮影 | `warnings` / `unverified` 精査、**`01〜11`（`05b`, `05c`, `05d`, `05e` 含む）全15枚の実画像目視検査**、合否判定と差し戻し先の決定 | `audit`, `preview` / `01_compare_full_front.png` 〜 `11_uv_layout_shoes_acc.png`, `05d`, `05e` |
-| **7. 後工程（リグ・ウェイト・最終仕上げ）** | **アドオン対象外**（※ `scripts/test_rig_bend.py` はトポロジー確認用テストリグのみ） | **本番リグ・スキンウェイト設計（膝前面0.5補助ボーン＋膝裏2ボーン直結V字折り目、肩/脇、爪追加・指間ウェイト・握り拳手首中央収束ロール）**、本番ブレンドシェイプ、MToon/ゲームエンジン発色確認・VRM/FBX書出 | `unverified` 欄の残件として管理し後続ワークフローへ引き継ぐ |
+| **7. 後工程（形状補正・リグ・最終仕上げ）** | **アドオン対象外**（※ `scripts/test_rig_bend.py` はトポロジー確認用テストリグのみ） | **身体・顔の形状補正**（[3DCharaMakeSkills-Lida](https://github.com/Lida-V/3DCharaMakeSkills-Lida) を参照）、**本番リグ・スキンウェイト設計（膝前面0.5補助ボーン＋膝裏2ボーン直結V字折り目、肩/脇、爪追加・指間ウェイト・握り拳手首中央収束ロール）**、本番ブレンドシェイプ、MToon/ゲームエンジン発色確認・VRM/FBX書出 | `unverified` 欄の残件として管理し後続ワークフローへ引き継ぐ |
 
 ## 2. ツール契約（Skills が前提とする定数・スキーマ）
 
