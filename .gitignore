@@ -1,0 +1,32 @@
+# Python caches and build artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Generated outputs and work artifacts
+dist/
+output_demo/
+out/
+tmp/
+*.blend
+*.blend1
+*.blend2
+*.log
+
+# User input 3D assets and private archives
+tripo_convert_*.zip
+*.fbx
+*.glb
+*.gltf
+*.obj
+*.vrm
+
+# OS / IDE temporary files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
